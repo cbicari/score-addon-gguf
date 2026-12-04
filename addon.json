@@ -1,0 +1,11 @@
+{
+  "src": "<url to the .zip file created by the release script>",
+  "name": "GGUF",
+  "raw_name": "score-addon-gguf",
+  "version": "1.0",
+  "kind": "addon",
+  "short": "Local language models (GGUF) with llama.cpp",
+  "long": "A Language Model node that runs GGUF models (Qwen, Llama, Gemma, Phi, Mistral, SmolLM, DeepSeek...) with llama.cpp, in real time, on the GPU when one is available.",
+  "small": "https://raw.githubusercontent.com/OSSIA/score-addon-tutorial/master/Deployment/icon.png",
+  "key": "bc8fd3de-8d5e-47ed-8bbd-7dfd2efe0de4"
+}

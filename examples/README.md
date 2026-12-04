@@ -1,0 +1,38 @@
+# Example project
+
+`gguf-llm.score` has one Language Model (GGUF) node in a 10-minute interval.
+It asks Qwen3 0.6B to describe the sea at night, with Thinking off, a 2048-token
+context and all layers on the GPU (or on the CPU without one).
+
+The model path is relative to the project, `models/Qwen3-0.6B-Q8_0.gguf`.
+Put the model there:
+
+```sh
+mkdir -p models
+curl -L -o models/Qwen3-0.6B-Q8_0.gguf \
+  https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf
+```
+
+Open the project in score and press play. The node loads the model, then
+streams the reply to its Partial output, one sentence at a time, and sends it
+whole to Response. Status says which model runs where. score's log has one
+`GGUF:` line for llama.cpp and one for the model, for instance:
+
+```
+GGUF: llama.cpp b12257 (17701e4) from <score>/lib; devices: CUDA0 (GPU, ...), CPU (CPU, ...)
+GGUF: Qwen3 0.6B Instruct (qwen3 0.6B Q8_0, 604 MiB) | llama.cpp b12257 (17701e4) | CUDA0 (...) | 29/29 layers on GPU | context 2048 | 8 threads | loaded in 0.58 s | <project>/models/Qwen3-0.6B-Q8_0.gguf
+```
+
+Without a GUI:
+
+```sh
+ossia-score --no-gui --autoplay gguf-llm.score
+```
+
+With `SCORE_GGUF_VERBOSE=1`, each generation also logs its statistics:
+
+```
+GGUF: Qwen3 0.6B Instruct: prompt 33 tokens (0 cached) in 0.166 s, 25 tokens in 0.053 s (469.6 tokens/s)
+```
+
+`make-example.js` writes this project with score's scripting API.
