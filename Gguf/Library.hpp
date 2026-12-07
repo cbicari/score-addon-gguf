@@ -21,11 +21,20 @@ namespace Gguf
 {
 struct Device
 {
+  ggml_backend_dev_t dev{};
   std::string name;        // CUDA0, Vulkan0, Metal, CPU
   std::string description; // the GPU or CPU model
+  std::string id;          // the GPU's PCI bus id, when the backend knows it
   // "enum": ggml also has a function of that name.
   enum ggml_backend_dev_type type{};
   std::size_t memoryTotal{};
+};
+
+// A device's memory, now.
+struct DeviceMemory
+{
+  std::size_t free{};
+  std::size_t total{};
 };
 
 class Library
@@ -46,6 +55,28 @@ public:
 
   const std::vector<Device>& devices() const noexcept { return m_devices; }
   bool hasGpu() const noexcept;
+
+  // The GPUs a node can choose from, by number: each one once, as
+  // llama.cpp counts them. A GPU two backends both reach (CUDA and Vulkan on
+  // an NVIDIA card) is the first backend's: ggml loads CUDA before Vulkan.
+  // Discrete GPUs first, then integrated ones.
+  const std::vector<const Device*>& gpus() const noexcept { return m_gpus; }
+  // "GPU 0: CUDA0 (NVIDIA GeForce RTX 5070 Ti, 15.5 GiB), GPU 1: ..."
+  std::string gpuList() const;
+
+  DeviceMemory memory(const Device& d) const noexcept;
+
+  // GPU backends whose file is in the backend folder but that ggml did not
+  // keep, with the likely reason: "CUDA (libggml-cuda: NVIDIA's CUDA
+  // libraries missing, or the NVIDIA driver too old)". Empty if none.
+  const std::vector<std::string>& unavailableBackends() const noexcept
+  {
+    return m_unavailable;
+  }
+
+  // Whether llama.cpp has been loaded already (by any node), without loading
+  // it: loading it only to look would take GPU memory.
+  static bool loaded() noexcept;
 
   // The llama.cpp commit the loaded library was built from, as ggml reports
   // it, and the one this add-on was built against.
@@ -77,6 +108,7 @@ private:
   ~Library();
   bool loadLibraries();
   bool loadBackends();
+  void findUnavailableBackends();
 
   struct Handles;
   std::unique_ptr<Handles> m_handles;
@@ -87,5 +119,7 @@ private:
   std::string m_backendFolder;
   std::string m_libraryCommit;
   std::vector<Device> m_devices;
+  std::vector<const Device*> m_gpus;
+  std::vector<std::string> m_unavailable;
 };
 }

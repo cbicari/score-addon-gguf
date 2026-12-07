@@ -35,6 +35,8 @@ enable_testing()
 add_executable(score_addon_gguf_tests
   tests/test_utf8.cpp
   tests/test_search_paths.cpp
+  tests/test_memory.cpp
+  Gguf/SystemMemory.cpp
 )
 target_include_directories(score_addon_gguf_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(score_addon_gguf_tests PRIVATE cxx_std_20)

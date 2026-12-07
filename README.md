@@ -23,10 +23,12 @@ one to the other. Ports only this node has come after them.
 | Thinking | Show, Hide or Off: what a reasoning model (Qwen3, DeepSeek-R1) does with its `<think>` block | Show |
 | System prompt | | |
 | Context size | tokens of prompt + reply the model holds; 0 is the model's own | 4096 |
-| GPU layers | -1 is all of them, 0 is CPU only | -1 |
+| GPU layers | with Run on: GPU + CPU, the layers on the GPU: -1 is as many as it has room for, 0 is none | -1 |
 | Threads | CPU threads; 0 is half the cores, at most 8 | 0 |
 | Seed | -1 is random | -1 |
 | Stop | stops the generation | |
+| Run on | GPU + CPU, GPU only or CPU only (see below) | GPU + CPU |
+| GPU | which GPU, on a computer with several: 0 is the first | 0 |
 
 | Outputs | |
 |---|---|
@@ -35,10 +37,13 @@ one to the other. Ports only this node has come after them.
 | Generating | on while generating |
 | Partial | the reply as it is generated, cut according to Partial mode |
 | Status | loading, the model that runs and where, or why it cannot run |
+| Memory | the memory of the GPU and of the computer, and this node's part of it |
+| GPU memory | the part of the GPU's memory in use, 0 to 1 (a gauge) |
+| RAM | the part of the computer's memory in use, 0 to 1 (a gauge) |
 
 A change of the prompt or of a sampling parameter starts a new generation
 (outside manual mode). The previous one is stopped first. A change of Model,
-Context size or GPU layers reloads the model on a worker thread; the node
+Context size, GPU layers, Run on or GPU reloads the model on a worker thread; the node
 keeps answering with the previous one until then. Nothing blocks score's
 audio or processing threads: loading and generation run on score's worker
 threads, and the text streams back token by token.
@@ -47,6 +52,44 @@ Several nodes on the same file share one copy of the weights. Each node keeps
 the tokens of its last request in its cache, so a prompt that starts like the
 previous one (same system prompt, same chat template header) only has its end
 read again.
+
+### Where the model runs, and does it fit
+
+Before loading a model, the node reads its shape from the file (layers,
+attention heads, vocabulary) and estimates the memory it needs with the
+node's Context size: its weights, its KV cache and llama.cpp's compute
+buffers. It compares that with what the GPU and the computer have free, then:
+
+- **GPU + CPU** puts as many layers on the GPU as it has room for, keeping
+  some free for score's own rendering (1/32 of the GPU, at least 256 MiB), and
+  the rest on the CPU. Status says so when not all of them fit ("19 of 31
+  layers on the GPU, the rest on the CPU (slower): CUDA0 has 15.0 GiB free,
+  the whole model needs ~22.8 GiB"). GPU layers set to a number puts that many
+  there instead. Without a GPU, or if the GPU fails to load it after all, the
+  model runs on the CPU, and Status says why.
+- **GPU only** puts every layer on the GPU, or fails with the reason: no GPU
+  (and why each GPU backend is not available), or a model larger than the GPU.
+- **CPU only** uses no GPU at all.
+
+A model that needs more RAM than the computer has available is not loaded:
+the error says how much it needs and how much is available, rather than
+letting the system swap to a crawl.
+
+The Memory output reads, every 2 seconds and right after a model loads:
+
+```
+CUDA0 (NVIDIA GeForce RTX 5070 Ti): 13.7 GiB of 15.5 GiB used, this node 13.2 GiB (model 12.2 GiB, context 1.0 GiB) | RAM: 7.7 GiB of 62.5 GiB used, this node ~8.3 GiB (model file 7.6 GiB, context 704 MiB)
+```
+
+"Used" is by every program. The GPU part of this node is measured when the
+model loads; its RAM part is estimated. The model's part of the RAM is its
+file, which the system counts as cache rather than as used memory, so this
+node's part can be more than what is used. A model shared with other nodes
+says "shared with other nodes". Without a model, the Memory output shows the
+computer's memory, and the GPU's once llama.cpp is loaded (by any node).
+GPU memory and RAM are the same as gauges, from 0 to 1, as
+[score-addon-sysinfo](https://github.com/ossia/score-addon-sysinfo)'s
+`/memory/usage`.
 
 ## Building
 

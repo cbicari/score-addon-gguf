@@ -28,6 +28,10 @@ namespace Gguf
   X(llama_free)                           \
   X(llama_model_get_vocab)                \
   X(llama_model_n_layer)                  \
+  X(llama_model_n_head)                   \
+  X(llama_model_n_head_kv)                \
+  X(llama_model_n_embd)                   \
+  X(llama_vocab_n_tokens)                 \
   X(llama_model_n_ctx_train)              \
   X(llama_model_n_swa)                    \
   X(llama_model_desc)                     \
@@ -65,7 +69,9 @@ namespace Gguf
   X(ggml_backend_load_all_from_path)      \
   X(ggml_backend_reg_by_name)             \
   X(ggml_backend_reg_count)               \
+  X(ggml_backend_reg_dev_count)           \
   X(ggml_backend_dev_count)               \
+  X(ggml_backend_dev_get_props)           \
   X(ggml_backend_dev_get)                 \
   X(ggml_backend_dev_name)                \
   X(ggml_backend_dev_description)         \

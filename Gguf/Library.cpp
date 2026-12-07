@@ -10,6 +10,9 @@
 #endif
 #include <ossia/detail/thread.hpp>
 
+#include <algorithm>
+#include <atomic>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -35,6 +38,8 @@ std::string env(const char* name)
     return v;
   return {};
 }
+
+std::atomic_bool g_loaded{false};
 
 thread_local Library::LogCapture* t_capture{};
 thread_local ggml_log_level t_lastLevel{GGML_LOG_LEVEL_INFO};
@@ -133,8 +138,17 @@ const Library& Library::instance()
 {
   // Never destroyed: llama.cpp's libraries stay loaded until the process
   // exits, whatever the order the other statics go away in.
-  static const Library* lib = new Library;
+  static const Library* lib = [] {
+    auto* l = new Library;
+    g_loaded = true;
+    return l;
+  }();
   return *lib;
+}
+
+bool Library::loaded() noexcept
+{
+  return g_loaded;
 }
 
 Library::Library()
@@ -330,17 +344,130 @@ bool Library::loadBackends()
   {
     auto* dev = m_api.ggml_backend_dev_get(i);
     Device d;
+    d.dev = dev;
     if(const char* s = m_api.ggml_backend_dev_name(dev))
       d.name = s;
     if(const char* s = m_api.ggml_backend_dev_description(dev))
       d.description = s;
     d.type = m_api.ggml_backend_dev_type(dev);
+    ggml_backend_dev_props props{};
+    m_api.ggml_backend_dev_get_props(dev, &props);
+    if(props.device_id)
+      d.id = props.device_id;
     std::size_t free{}, total{};
     m_api.ggml_backend_dev_memory(dev, &free, &total);
     d.memoryTotal = total;
     m_devices.push_back(std::move(d));
   }
+
+  // The GPUs, each once, as llama.cpp picks them (llama_prepare_model_devices):
+  // a device with the id of one already listed is the same GPU.
+  for(auto type : {GGML_BACKEND_DEVICE_TYPE_GPU, GGML_BACKEND_DEVICE_TYPE_IGPU})
+  {
+    for(const auto& d : m_devices)
+    {
+      if(d.type != type)
+        continue;
+      const bool known = !d.id.empty()
+                         && std::any_of(m_gpus.begin(), m_gpus.end(), [&](const Device* g) {
+                              return g->id == d.id;
+                            });
+      if(!known)
+        m_gpus.push_back(&d);
+    }
+  }
+
+  findUnavailableBackends();
   return true;
+}
+
+void Library::findUnavailableBackends()
+{
+#if !defined(SCORE_GGUF_STATIC)
+  // The GPU backends ggml can load, by the name in their file
+  // (libggml-<name>.so, ggml-<name>.dll), with their registry names and what
+  // they need from the system.
+  struct Known
+  {
+    std::string_view file;
+    std::string_view display;
+    const char* registries[2];
+    std::string_view needs;
+  };
+  static const Known known[] = {
+      {"cuda", "CUDA", {"CUDA", nullptr},
+       "NVIDIA's CUDA libraries (libcudart, libcublas) missing, or the NVIDIA driver "
+       "too old"},
+      {"vulkan", "Vulkan", {"Vulkan", nullptr}, "no Vulkan driver for the GPU"},
+      {"hip", "ROCm", {"ROCm", "HIP"}, "AMD's ROCm libraries missing"},
+      {"metal", "Metal", {"Metal", "MTL"}, "Metal not available"},
+      {"sycl", "SYCL", {"SYCL", nullptr}, "Intel's oneAPI runtime missing"},
+      {"opencl", "OpenCL", {"OpenCL", nullptr}, "no OpenCL driver"},
+      {"musa", "MUSA", {"MUSA", nullptr}, "Moore Threads' MUSA runtime missing"},
+  };
+
+  std::error_code ec;
+  fs::directory_iterator it{pathFromUtf8(m_backendFolder), ec};
+  if(ec)
+    return;
+  std::vector<std::string_view> seen;
+  for(const auto& entry : it)
+  {
+    // "libggml-cuda.so" -> "cuda", "ggml-vulkan.dll" -> "vulkan"
+    std::string name = utf8FromPath(entry.path().filename());
+    for(auto& c : name)
+      c = char(std::tolower(static_cast<unsigned char>(c)));
+    std::string_view s{name};
+    if(s.starts_with("lib"))
+      s.remove_prefix(3);
+    if(!s.starts_with("ggml-"))
+      continue;
+    s.remove_prefix(5);
+    s = s.substr(0, s.find_first_of("-."));
+
+    for(const auto& k : known)
+    {
+      if(s != k.file
+         || std::find(seen.begin(), seen.end(), k.file) != seen.end())
+        continue;
+      seen.push_back(k.file);
+
+      ggml_backend_reg_t reg{};
+      for(const char* r : k.registries)
+        if(r && (reg = m_api.ggml_backend_reg_by_name(r)))
+          break;
+      if(!reg)
+        m_unavailable.push_back(
+            std::string(k.display) + " (" + utf8FromPath(entry.path().filename())
+            + " did not load: " + std::string(k.needs) + ")");
+      else if(m_api.ggml_backend_reg_dev_count(reg) == 0)
+        m_unavailable.push_back(std::string(k.display) + " (no GPU it can use)");
+    }
+  }
+#endif
+}
+
+DeviceMemory Library::memory(const Device& d) const noexcept
+{
+  DeviceMemory m;
+  if(d.dev && m_api.ggml_backend_dev_memory)
+    m_api.ggml_backend_dev_memory(d.dev, &m.free, &m.total);
+  return m;
+}
+
+std::string Library::gpuList() const
+{
+  std::string s;
+  for(std::size_t i = 0; i < m_gpus.size(); i++)
+  {
+    const auto& d = *m_gpus[i];
+    if(!s.empty())
+      s += ", ";
+    s += "GPU " + std::to_string(i) + ": " + d.name;
+    if(!d.description.empty() && d.description != d.name)
+      s += " (" + d.description + ", " + formatBytes(d.memoryTotal) + ")";
+  }
+  return s;
 }
 
 bool Library::hasGpu() const noexcept
@@ -375,8 +502,15 @@ std::string Library::describe() const
       s += ", " + d.description;
     if(d.type != GGML_BACKEND_DEVICE_TYPE_CPU && d.memoryTotal > 0)
       s += ", " + formatBytes(d.memoryTotal);
+    const auto gpu = std::find(m_gpus.begin(), m_gpus.end(), &d);
+    if(gpu != m_gpus.end())
+      s += ", GPU " + std::to_string(gpu - m_gpus.begin());
+    else if(d.type == GGML_BACKEND_DEVICE_TYPE_GPU || d.type == GGML_BACKEND_DEVICE_TYPE_IGPU)
+      s += ", a GPU listed already";
     s += ")";
   }
+  for(std::size_t i = 0; i < m_unavailable.size(); i++)
+    s += (i == 0 ? "; not available: " : ", ") + m_unavailable[i];
   return s;
 }
 }

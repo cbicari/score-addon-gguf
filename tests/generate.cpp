@@ -28,7 +28,9 @@ void usage()
       "  -s, --system TEXT     system prompt\n"
       "  -n, --max-tokens N    tokens to generate (default 64)\n"
       "  -c, --ctx N           context size (default 4096, 0: the model's)\n"
-      "  -ngl, --gpu-layers N  layers on the GPU (default -1: all)\n"
+      "  -ngl, --gpu-layers N  layers on the GPU (default -1: as many as fit)\n"
+      "  --run-on WHERE        gpu+cpu (default), gpu or cpu\n"
+      "  --gpu N               which GPU (default 0)\n"
       "  -t, --threads N       CPU threads (default: half the cores, at most 8)\n"
       "  --temp F              temperature (default 0: greedy)\n"
       "  --top-k N, --top-p F, --seed N\n"
@@ -72,6 +74,23 @@ int main(int argc, char** argv)
       config.contextSize = std::atoi(next());
     else if(a == "-ngl" || a == "--gpu-layers")
       config.gpuLayers = std::atoi(next());
+    else if(a == "--run-on")
+    {
+      const std::string_view w = next();
+      if(w == "gpu")
+        config.placement = Gguf::Placement::GpuOnly;
+      else if(w == "cpu")
+        config.placement = Gguf::Placement::CpuOnly;
+      else if(w == "gpu+cpu")
+        config.placement = Gguf::Placement::GpuAndCpu;
+      else
+      {
+        usage();
+        return 2;
+      }
+    }
+    else if(a == "--gpu")
+      config.gpu = std::atoi(next());
     else if(a == "-t" || a == "--threads")
       r.threads = std::atoi(next());
     else if(a == "--temp")
@@ -106,6 +125,7 @@ int main(int argc, char** argv)
   {
     Gguf::Session s{config};
     std::fprintf(stderr, "%s\n", s.summary().c_str());
+    std::fprintf(stderr, "memory: %s\n", s.memory().text().c_str());
     if(printPrompt)
     {
       std::fputs(s.formatPrompt(r).c_str(), stdout);

@@ -13,6 +13,7 @@
 #include <Gguf/LlamaApi.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -22,15 +23,66 @@
 
 namespace Gguf
 {
+struct Device;
+
+// Where a model runs.
+enum class Placement
+{
+  // On the GPU and the CPU: the layers the GPU has room for (or GPU layers of
+  // them) on the GPU, the rest on the CPU. Without a GPU, or if the GPU
+  // cannot load it after all, on the CPU.
+  GpuAndCpu,
+  // Every layer on the GPU, or an error saying why not.
+  GpuOnly,
+  // Nothing on the GPU.
+  CpuOnly
+};
+
 // What a Session is built from. A change of any of these needs a new one.
 struct SessionConfig
 {
   std::string model;      // path of the .gguf file, UTF-8
   int contextSize = 4096; // tokens; 0: the model's training context
-  int gpuLayers = -1;     // layers on the GPU: -1 all, 0 none
+  // With GpuAndCpu: layers on the GPU, -1 as many as it has room for, 0 none.
+  int gpuLayers = -1;
+  Placement placement = Placement::GpuAndCpu;
+  int gpu = 0; // which of Library::gpus(); one that does not exist: the first
 
   bool operator==(const SessionConfig&) const noexcept = default;
 };
+
+// The memory of a GPU and of the computer, now, and a session's part of it.
+struct MemoryReport
+{
+  std::string gpu; // "CUDA0 (NVIDIA GeForce RTX 5070 Ti)"; empty: none known
+  uint64_t gpuTotal{};
+  uint64_t gpuFree{};
+  uint64_t ramTotal{};
+  uint64_t ramAvailable{};
+
+  // The session's own memory: on the GPU, measured when it loaded; in RAM,
+  // estimated (the model file is mapped: the system reads it in as needed).
+  bool hasSession{};
+  uint64_t modelGpu{};
+  uint64_t contextGpu{};
+  uint64_t modelRam{};
+  uint64_t contextRam{};
+  bool sharedModel{}; // the model's weights were already loaded by another node
+  // llama.cpp is not loaded yet: the GPUs are not known.
+  bool gpuUnknown{};
+
+  // Of all the memory, the part in use (by every program), from 0 to 1.
+  float gpuUsedRatio() const noexcept;
+  float ramUsedRatio() const noexcept;
+  // "CUDA0 (...): 3.1 GiB of 15.5 GiB used, this node 1.3 GiB (model
+  // 604 MiB, context 757 MiB) | RAM: 21.3 GiB of 62.5 GiB used"
+  std::string text() const;
+};
+
+// The memory of GPU `gpu` (of Library::gpus()) and of the computer, for a
+// node without a model. The GPU part only once llama.cpp is loaded, by any
+// node: loading it just to look would take GPU memory.
+MemoryReport memoryReport(int gpu);
 
 struct Request
 {
@@ -110,13 +162,28 @@ public:
   bool chatTemplateSupported() const noexcept { return m_templateSupported; }
   // One line describing the loaded model, as logged.
   const std::string& summary() const noexcept { return m_summary; }
+  // Why the model is not all where it was asked to be (fewer layers on the
+  // GPU, on the CPU instead), or empty. Also at the end of summary().
+  const std::string& note() const noexcept { return m_note; }
+  // Layers on the GPU, out of offloadable ones.
+  int gpuLayers() const noexcept;
+  int offloadableLayers() const noexcept;
+
+  // Memory now, with this session's part. Any thread.
+  MemoryReport memory() const;
 
 private:
+  void create(const Device* gpu, std::chrono::steady_clock::time_point t0);
   std::string tokenPiece(llama_token t) const;
   void dropCache() noexcept;
   void setThreads(int threads);
 
   SessionConfig m_config;
+  const Device* m_gpu{};      // the GPU it runs on, if any
+  const Device* m_shownGpu{}; // the one its memory report shows
+  std::string m_note;
+  uint64_t m_contextGpu{};
+  uint64_t m_contextRam{};
   std::shared_ptr<Weights> m_weights;
   llama_context* m_ctx{};
   int m_contextSize{};

@@ -48,8 +48,13 @@ set(SCORE_GGUF_ENGINE_SOURCES
   Gguf/SearchPaths.hpp
   Gguf/Engine.hpp
   Gguf/Engine.cpp
+  Gguf/MemoryPlan.hpp
+  Gguf/SystemMemory.hpp
+  Gguf/SystemMemory.cpp
   Gguf/Utf8.hpp
 )
+# The system's own headers (<windows.h>, Mach) stay in that file.
+set_source_files_properties(Gguf/SystemMemory.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 target_sources(score_addon_gguf PRIVATE
   ${SCORE_GGUF_ENGINE_SOURCES}
   GgufModels/JobPool.hpp

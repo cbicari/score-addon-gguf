@@ -31,6 +31,8 @@ void setup(LanguageModel& node, const std::string& model = TestPaths::tinyModel(
   node.inputs.contextSize.value = 512;
   node.inputs.gpuLayers.value = 0;
   node.inputs.partialMode.value = LanguageModel::Token;
+  // No memory outputs: the tests count the jobs.
+  node.memory_refresh = {};
 }
 
 void setPrompt(LanguageModel& node, const std::string& prompt)
@@ -96,14 +98,18 @@ bool tickUntil(ThreadWorker<LanguageModel, Gguf::LlmJob>& w, LanguageModel& node
 TEST_CASE("Node: no model", "[gguf][node]")
 {
   LanguageModel node;
-  int requests = 0;
-  node.worker.request = [&](std::unique_ptr<Gguf::LlmJob>) { requests++; };
+  int requests = 0, probes = 0;
+  node.worker.request = [&](std::unique_ptr<Gguf::LlmJob> job) {
+    (job->probe ? probes : requests)++;
+  };
   setPrompt(node, "Once upon a time");
   node();
   CHECK(node.outputs.status.value == "No model: choose a .gguf file");
   CHECK(node.outputs.response.value.empty());
   CHECK_FALSE(node.outputs.isGenerating.value);
   CHECK(requests == 0);
+  // The memory outputs show the computer's memory, to choose a model.
+  CHECK(probes == 1);
 }
 
 TEST_CASE("Node: a reply streams to Partial, then to Response", "[gguf][node]")
@@ -314,4 +320,71 @@ TEST_CASE("Node: on worker threads, as in score", "[gguf][node]")
   }
   CHECK(sawGenerating);
   CHECK(partials == node.outputs.response.value);
+}
+
+TEST_CASE("Node: Memory, GPU memory and RAM", "[gguf][node]")
+{
+  QueuedWorker<LanguageModel, Gguf::LlmJob> w;
+  LanguageModel node;
+  w.attach(node);
+  setup(node);
+  // A look at the start, then one when the model has loaded.
+  node.memory_refresh = std::chrono::hours{1};
+
+  node();
+  REQUIRE(w.jobs.size() == 2);
+  REQUIRE(w.jobs[0]->probe); // before the load
+  w.run(node);
+  CHECK_THAT(node.outputs.memory.value, ContainsSubstring("RAM: "));
+  CHECK_THAT(node.outputs.memory.value, !ContainsSubstring("this node"));
+  CHECK(node.outputs.ramMemory.value > 0.f);
+  CHECK(node.outputs.ramMemory.value <= 1.f);
+
+  w.run(node); // the load
+  node();
+  REQUIRE(w.jobs.size() == 1);
+  REQUIRE(w.jobs[0]->probe);
+  w.run(node);
+  INFO(node.outputs.memory.value);
+  CHECK_THAT(node.outputs.memory.value, ContainsSubstring("RAM: "));
+  CHECK_THAT(node.outputs.memory.value, ContainsSubstring("this node ~"));
+  CHECK(node.outputs.ramMemory.value > 0.f);
+  CHECK(node.outputs.gpuMemory.value >= 0.f);
+  CHECK(node.outputs.gpuMemory.value <= 1.f);
+
+  // Not again before the next refresh.
+  for(int i = 0; i < 5; i++)
+    node();
+  CHECK(w.jobs.empty());
+}
+
+TEST_CASE("Node: Run on and GPU reload the model", "[gguf][node]")
+{
+  QueuedWorker<LanguageModel, Gguf::LlmJob> w;
+  LanguageModel node;
+  w.attach(node);
+  setup(node);
+  node.inputs.gpuLayers.value = -1;
+  node.inputs.runOn.value = LanguageModel::CpuOnly;
+  node();
+  w.drain(node);
+  CHECK_THAT(node.outputs.status.value, ContainsSubstring("| CPU | 0/"));
+  node();
+  CHECK(w.jobs.empty());
+
+  node.inputs.runOn.value = LanguageModel::GpuAndCpu;
+  node();
+  CHECK_THAT(node.outputs.status.value, StartsWith("Loading"));
+  w.drain(node);
+  node();
+  w.drain(node);
+  CHECK_THAT(node.outputs.status.value, ContainsSubstring("stories260K.gguf"));
+
+  node.inputs.gpu.value = 1;
+  node();
+  CHECK_THAT(node.outputs.status.value, StartsWith("Loading"));
+  w.drain(node);
+  node();
+  w.drain(node);
+  CHECK_THAT(node.outputs.status.value, ContainsSubstring("stories260K.gguf"));
 }

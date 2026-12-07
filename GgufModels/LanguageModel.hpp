@@ -37,6 +37,9 @@ struct LlmJob
   Request request;
   std::shared_ptr<Session> session;
   std::shared_ptr<TokenStream> stream;
+  // A look at the memory: the session's, or GPU `gpu`'s without one.
+  bool probe{};
+  int gpu{};
 };
 
 // Runs GGUF language models (Qwen, Llama, Gemma, Phi, Mistral, SmolLM...) with
@@ -72,6 +75,14 @@ public:
     Show,
     Hide,
     Off
+  };
+
+  // Where the model runs (Gguf::Placement).
+  enum RunOn
+  {
+    GpuAndCpu,
+    GpuOnly,
+    CpuOnly
   };
 
   struct
@@ -134,7 +145,8 @@ public:
     // Tokens of prompt + reply the model can hold; 0: the model's own (can be
     // very large). The cache grows with it, on the GPU when layers are there.
     halp::spinbox_i32<"Context size", halp::range{0, 262144, 4096}> contextSize;
-    // Layers on the GPU: -1 all of them, 0 none (CPU only).
+    // With Run on: GPU + CPU, layers on the GPU: -1 as many as it has room
+    // for, 0 none.
     halp::spinbox_i32<"GPU layers", halp::range{-1, 999, -1}> gpuLayers;
     // CPU threads for generation; 0: half the cores, at most 8.
     halp::spinbox_i32<"Threads", halp::range{0, 256, 0}> threads;
@@ -145,6 +157,25 @@ public:
     } seed;
     // Stops the generation in progress.
     halp::val_port<"Stop", std::optional<halp::impulse>> stop;
+
+    // GPU + CPU: what the GPU has room for on it (see GPU layers), the rest on
+    // the CPU; on the CPU if there is no GPU or the GPU cannot load it. GPU
+    // only: all of it on the GPU, or an error saying why not. CPU only.
+    struct : halp::enum_t<RunOn, "Run on">
+    {
+      enum widget
+      {
+        combobox
+      };
+      struct range
+      {
+        std::string_view values[3] = {"GPU + CPU", "GPU only", "CPU only"};
+        RunOn init = GpuAndCpu;
+      };
+    } runOn;
+    // Which GPU, on a computer with several: 0 the first. score's log lists
+    // them when llama.cpp loads ("GPU 0", "GPU 1"...).
+    halp::spinbox_i32<"GPU", halp::range{0, 15, 0}> gpu;
   } inputs;
 
   struct
@@ -161,12 +192,24 @@ public:
     // What the node is doing: loading, the model it runs and where, or why
     // it cannot run.
     halp::val_port<"Status", std::string> status;
+
+    // The memory of the GPU the node runs on (or would) and of the computer,
+    // and how much of it this node takes. Refreshed every 2 seconds.
+    halp::val_port<"Memory", std::string> memory;
+    // The part of the GPU's memory and of the RAM in use, by every program,
+    // from 0 to 1 (as score-addon-sysinfo's /memory/usage).
+    halp::hbargraph_f32<"GPU memory", halp::range{0., 1., 0.}> gpuMemory;
+    halp::hbargraph_f32<"RAM", halp::range{0., 1., 0.}> ramMemory;
   } outputs;
 
   LanguageModel() noexcept;
   ~LanguageModel();
 
   void operator()();
+
+  // How often the memory outputs are refreshed, and right after a model
+  // loads; zero: never (the tests that count jobs).
+  std::chrono::milliseconds memory_refresh{2000};
 
   // Loading the model and generating both happen on the worker.
   struct worker
@@ -184,6 +227,7 @@ private:
   // think filter when Thinking is Hide or Off.
   void appendGenerated(std::string_view delta);
   void finishGeneration();
+  void probe_memory();
 
   ModelLoader<Session, LlmJob, SessionConfig> models;
   std::shared_ptr<Session> llm; // the installed session of `models`
@@ -202,5 +246,8 @@ private:
   // has stopped.
   bool restart = false;
   bool inference_in_progress = false;
+
+  std::chrono::steady_clock::time_point next_memory_probe{};
+  bool memory_probe_in_flight = false;
 };
 }

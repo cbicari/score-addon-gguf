@@ -1,6 +1,8 @@
 #include "Engine.hpp"
 
 #include <Gguf/Library.hpp>
+#include <Gguf/MemoryPlan.hpp>
+#include <Gguf/SystemMemory.hpp>
 #include <Gguf/Utf8.hpp>
 
 #include <ossia/detail/hash_map.hpp>
@@ -9,6 +11,7 @@
 #include <chrono>
 #include <climits>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <mutex>
@@ -70,6 +73,94 @@ int defaultThreads() noexcept
   return std::clamp(hw / 2, 1, 8);
 }
 
+// What a model is made of, from its file's metadata.
+struct ModelInfo
+{
+  int layers{};
+  int trainContext{};
+  int heads{};
+  int headsKv{};
+  int keySize{};   // of one attention head
+  int valueSize{};
+  int embedding{};
+  int vocabulary{};
+  uint64_t size{}; // all of its tensors
+
+  static ModelInfo of(const LlamaApi& api, const llama_model* m)
+  {
+    ModelInfo i;
+    i.layers = api.llama_model_n_layer(m);
+    i.trainContext = api.llama_model_n_ctx_train(m);
+    i.heads = api.llama_model_n_head(m);
+    i.headsKv = api.llama_model_n_head_kv(m);
+    i.embedding = api.llama_model_n_embd(m);
+    i.vocabulary = api.llama_vocab_n_tokens(api.llama_model_get_vocab(m));
+    i.size = api.llama_model_size(m);
+
+    // The size of a head, when the model gives it (Qwen3: 128, not 1024 / 16).
+    i.keySize = i.heads > 0 ? i.embedding / i.heads : 0;
+    char arch[64], buf[32];
+    if(api.llama_model_meta_val_str(m, "general.architecture", arch, sizeof(arch)) > 0)
+    {
+      const std::string prefix = std::string(arch) + ".attention.";
+      if(api.llama_model_meta_val_str(m, (prefix + "key_length").c_str(), buf, sizeof(buf)) > 0)
+        i.keySize = std::atoi(buf);
+      i.valueSize = i.keySize;
+      if(api.llama_model_meta_val_str(m, (prefix + "value_length").c_str(), buf, sizeof(buf)) > 0)
+        i.valueSize = std::atoi(buf);
+    }
+    else
+      i.valueSize = i.keySize;
+    return i;
+  }
+
+  // Memory for this model and a context of `contextSize` tokens.
+  MemoryPlan::Shape shape(int contextSize) const
+  {
+    return {
+        size, layers, MemoryPlan::kvPerLayer(contextSize, headsKv, keySize, valueSize),
+        MemoryPlan::computeEstimate(vocabulary, embedding, contextSize)};
+  }
+};
+
+namespace
+{
+void checkTextModel(const LlamaApi& api, const llama_model* m, const std::string& path)
+{
+  if(api.llama_model_has_encoder(m) || !api.llama_model_has_decoder(m))
+    throw std::runtime_error(fileName(path) + " is not a text generation model");
+}
+
+// A dry load: llama.cpp reads the file's metadata and lays its tensors out,
+// without reading or allocating them, as its own --fit does.
+ModelInfo probeModel(const LlamaApi& api, const std::string& path)
+{
+  auto params = api.llama_model_default_params();
+  ggml_backend_dev_t none[1] = {nullptr};
+  params.devices = none;
+  params.n_gpu_layers = 0;
+  params.no_alloc = true;
+  params.load_mode = LLAMA_LOAD_MODE_NONE;
+
+  Library::LogCapture log;
+  llama_model* m = api.llama_model_load_from_file(path.c_str(), params);
+  if(!m)
+    throw std::runtime_error("llama.cpp cannot load " + fileName(path) + errorLines(log));
+  try
+  {
+    checkTextModel(api, m, path);
+  }
+  catch(...)
+  {
+    api.llama_model_free(m);
+    throw;
+  }
+  const auto info = ModelInfo::of(api, m);
+  api.llama_model_free(m);
+  return info;
+}
+}
+
 // A model file's weights in memory (mapped from the file, and on the GPU for
 // the offloaded layers).
 struct Weights
@@ -82,12 +173,14 @@ struct Weights
   std::string name;        // general.name, or the file name
   std::string description; // architecture, size, quantization
   std::string chatTemplate;
+  ModelInfo info;
   int layers{};
   int trainContext{};
   int slidingWindow{};
   uint64_t size{};
   int offloaded{};   // layers llama.cpp put on a GPU
   int offloadable{}; // out of
+  uint64_t gpuBytes{}; // GPU memory loading them took, measured
   double loadSeconds{};
   bool thinkTokens{};
 
@@ -103,38 +196,43 @@ struct Weights
   Weights(const Weights&) = delete;
   Weights& operator=(const Weights&) = delete;
 
-  static std::shared_ptr<Weights> load(const std::string& path, int gpuLayers)
+  // `gpuLayers` of the model's layers on `gpu`; none: all on the CPU.
+  static std::shared_ptr<Weights> load(const std::string& path, const Device* gpu, int gpuLayers)
   {
     const auto& lib = Library::instance();
-    if(!lib.available())
-      throw std::runtime_error(lib.error());
     const auto& api = lib.api();
 
-    std::error_code ec;
-    if(!fs::is_regular_file(pathFromUtf8(path), ec))
-      throw std::runtime_error("no such file: " + path);
-
     auto params = api.llama_model_default_params();
-    params.n_gpu_layers = gpuLayers < 0 ? -1 : gpuLayers;
+    // Only this GPU, or none at all: with an empty list llama.cpp uses no
+    // GPU for anything.
+    ggml_backend_dev_t devices[2] = {gpu && gpuLayers != 0 ? gpu->dev : nullptr, nullptr};
+    params.devices = devices;
+    params.n_gpu_layers = devices[0] ? gpuLayers : 0;
 
     auto w = std::make_shared<Weights>(api);
     w->path = path;
 
     const auto t0 = clock::now();
+    const auto freeBefore = devices[0] ? lib.memory(*gpu).free : 0;
     Library::LogCapture log;
     w->model = api.llama_model_load_from_file(path.c_str(), params);
     if(!w->model)
       throw std::runtime_error("llama.cpp cannot load " + fileName(path) + errorLines(log));
     w->loadSeconds = secondsSince(t0);
+    if(devices[0])
+    {
+      const auto freeAfter = lib.memory(*gpu).free;
+      w->gpuBytes = freeBefore > freeAfter ? freeBefore - freeAfter : 0;
+    }
 
-    if(api.llama_model_has_encoder(w->model) || !api.llama_model_has_decoder(w->model))
-      throw std::runtime_error(fileName(path) + " is not a text generation model");
+    checkTextModel(api, w->model, path);
 
     w->vocab = api.llama_model_get_vocab(w->model);
-    w->layers = api.llama_model_n_layer(w->model);
-    w->trainContext = api.llama_model_n_ctx_train(w->model);
+    w->info = ModelInfo::of(api, w->model);
+    w->layers = w->info.layers;
+    w->trainContext = w->info.trainContext;
     w->slidingWindow = api.llama_model_n_swa(w->model);
-    w->size = api.llama_model_size(w->model);
+    w->size = w->info.size;
 
     char buf[256];
     if(api.llama_model_meta_val_str(w->model, "general.name", buf, sizeof(buf)) > 0)
@@ -147,10 +245,9 @@ struct Weights
       w->chatTemplate = t;
 
     // "load_tensors: offloaded 29/29 layers to GPU"
+    w->offloadable = w->layers + 1;
     if(auto pos = log.text.find("offloaded "); pos != std::string::npos)
       std::sscanf(log.text.c_str() + pos, "offloaded %d/%d", &w->offloaded, &w->offloadable);
-    else
-      w->offloadable = w->layers + 1;
 
     // Reasoning models have <think> as one token of their vocabulary.
     llama_token think[4];
@@ -163,15 +260,25 @@ struct Weights
 
 namespace
 {
-// The weights in memory, by file and GPU layers. Loads are serialized: two
-// nodes asking for the same model get the same weights, and two different
-// large models never load at once.
-std::shared_ptr<Weights> acquireWeights(const std::string& path, int gpuLayers)
+// One load at a time in the whole process: two large models never load at
+// once, two nodes asking for the same model get the same weights, and the GPU
+// memory measured around a load is that load's.
+std::mutex& loadMutex()
 {
-  static std::mutex mutex;
-  static ossia::hash_map<std::string, std::weak_ptr<Weights>> cache;
+  static std::mutex m;
+  return m;
+}
 
-  std::lock_guard lock{mutex};
+// The weights in memory, by file and placement (under loadMutex).
+ossia::hash_map<std::string, std::weak_ptr<Weights>>& weightsCache()
+{
+  static ossia::hash_map<std::string, std::weak_ptr<Weights>> cache;
+  return cache;
+}
+
+std::shared_ptr<Weights> cachedWeights(const std::string& key)
+{
+  auto& cache = weightsCache();
   for(auto it = cache.begin(); it != cache.end();)
   {
     if(it->second.expired())
@@ -179,15 +286,15 @@ std::shared_ptr<Weights> acquireWeights(const std::string& path, int gpuLayers)
     else
       ++it;
   }
-
-  const std::string key = path + '\n' + std::to_string(gpuLayers < 0 ? -1 : gpuLayers);
   if(auto it = cache.find(key); it != cache.end())
-    if(auto w = it->second.lock())
-      return w;
+    return it->second.lock();
+  return {};
+}
 
-  auto w = Weights::load(path, gpuLayers);
-  cache[key] = w;
-  return w;
+std::string gpuName(const Device& d)
+{
+  return d.description.empty() || d.description == d.name ? d.name
+                                                          : d.name + " (" + d.description + ")";
 }
 
 struct SamplerDeleter
@@ -201,18 +308,188 @@ bool abortCallback(void* data)
 {
   return static_cast<const std::atomic_bool*>(data)->load(std::memory_order_relaxed);
 }
+
+MemoryReport memoryReportFor(const Device* gpu)
+{
+  MemoryReport r;
+  if(gpu)
+  {
+    const auto m = Library::instance().memory(*gpu);
+    r.gpu = gpuName(*gpu);
+    r.gpuTotal = m.total;
+    r.gpuFree = m.free;
+  }
+  const auto ram = systemMemory();
+  r.ramTotal = ram.total;
+  r.ramAvailable = ram.available;
+  return r;
+}
 }
 
 Session::Session(const SessionConfig& config)
     : m_config{config}
 {
   const auto t0 = clock::now();
-  m_weights = acquireWeights(config.model, config.gpuLayers);
-  const auto& api = m_weights->api;
+  const auto& lib = Library::instance();
+  if(!lib.available())
+    throw std::runtime_error(lib.error());
 
-  int nctx = config.contextSize > 0 ? config.contextSize : m_weights->trainContext;
-  if(m_weights->trainContext > 0)
-    nctx = std::min(nctx, m_weights->trainContext);
+  std::error_code ec;
+  if(!fs::is_regular_file(pathFromUtf8(config.model), ec))
+    throw std::runtime_error("no such file: " + config.model);
+
+  // The GPU asked for; one that does not exist is the first one.
+  const auto& gpus = lib.gpus();
+  const bool validGpu = config.gpu >= 0 && config.gpu < int(gpus.size());
+  if(!gpus.empty())
+    m_shownGpu = gpus[validGpu ? config.gpu : 0];
+
+  const Device* gpu{};
+  const bool wantsGpu = config.placement == Placement::GpuOnly
+                        || (config.placement == Placement::GpuAndCpu && config.gpuLayers != 0);
+  if(wantsGpu)
+  {
+    if(gpus.empty())
+    {
+      std::string why = "llama.cpp found no GPU";
+      for(const auto& u : lib.unavailableBackends())
+        why += "; " + u;
+      if(config.placement == Placement::GpuOnly)
+        throw std::runtime_error("GPU only, but " + why);
+      m_note = "on the CPU: " + why;
+    }
+    else
+    {
+      if(!validGpu)
+        m_note = "there is no GPU " + std::to_string(config.gpu) + " (" + lib.gpuList()
+                 + "): GPU 0 instead";
+      gpu = m_shownGpu;
+    }
+  }
+
+  std::lock_guard lock{loadMutex()};
+  const std::string noteBefore = m_note;
+  try
+  {
+    create(gpu, t0);
+  }
+  catch(const std::exception& e)
+  {
+    // GPU + CPU: what the GPU cannot load runs on the CPU, as the ONNX nodes
+    // do.
+    if(config.placement != Placement::GpuAndCpu || !m_gpu)
+      throw;
+    const std::string why = e.what();
+    m_gpu = nullptr;
+    m_weights.reset();
+    m_note = (noteBefore.empty() ? "" : noteBefore + "; ")
+             + "on the CPU: the GPU could not load it (" + why + ")";
+    create(nullptr, t0);
+  }
+}
+
+void Session::create(const Device* gpu, clock::time_point t0)
+{
+  using namespace MemoryPlan;
+  const auto& lib = Library::instance();
+  const auto& api = lib.api();
+  const auto& path = m_config.model;
+  const bool gpuOnly = m_config.placement == Placement::GpuOnly;
+
+  // Weights already loaded the same way by another node.
+  auto keyOf = [&](const Device* d) {
+    if(!d)
+      return path + "\nCPU";
+    return path + '\n' + d->name + '\n'
+           + (gpuOnly ? std::string("all") : std::to_string(std::max(m_config.gpuLayers, -1)));
+  };
+  std::string key = keyOf(gpu);
+  auto weights = cachedWeights(key);
+
+  // The model's shape and the context size.
+  const ModelInfo info = weights ? weights->info : probeModel(api, path);
+  int nctx = m_config.contextSize > 0 ? m_config.contextSize : info.trainContext;
+  if(info.trainContext > 0)
+    nctx = std::min(nctx, info.trainContext);
+  const Shape shape = info.shape(nctx);
+  const int all = offloadable(shape);
+
+  // Layers on the GPU.
+  int layers = 0;
+  DeviceMemory gpuMemory{};
+  if(gpu)
+  {
+    gpuMemory = lib.memory(*gpu);
+    const auto margin = gpuMargin(gpuMemory.total);
+    if(weights)
+      layers = weights->offloaded;
+    else if(gpuOnly || m_config.gpuLayers > 0)
+      layers = gpuOnly ? all : std::min(m_config.gpuLayers, all);
+    else
+    {
+      layers = layersThatFit(shape, gpuMemory.free, margin, false);
+      if(layers < all)
+      {
+        const std::string room = gpu->name + " has " + formatBytes(gpuMemory.free)
+                                 + " free, the whole model needs ~"
+                                 + formatBytes(gpuNeed(shape, all, false) + margin);
+        if(layers == 0)
+          m_note = "on the CPU: " + room;
+        else
+          m_note = std::to_string(layers) + " of " + std::to_string(all)
+                   + " layers on the GPU, the rest on the CPU (slower): " + room;
+      }
+    }
+
+    if(gpuOnly && gpuNeed(shape, all, bool(weights)) > gpuMemory.total)
+      throw std::runtime_error(
+          fileName(path) + " does not fit on " + gpu->name + ": it needs ~"
+          + formatBytes(gpuNeed(shape, all, bool(weights))) + " with a context of "
+          + std::to_string(nctx) + " tokens, the GPU has " + formatBytes(gpuMemory.total)
+          + " in all. Choose GPU + CPU, lower Context size, or use a smaller model");
+
+    if(layers == 0)
+    {
+      gpu = nullptr;
+      key = keyOf(nullptr);
+      weights = cachedWeights(key);
+    }
+  }
+
+  // System memory: what this computer cannot hold is not loaded, rather than
+  // swapping the whole system to a crawl.
+  const auto ram = systemMemory();
+  const auto ramNeeded = ramNeed(shape, layers, bool(weights));
+  if(ram.known() && ramNeeded > ram.available)
+    throw std::runtime_error(
+        "not enough memory on this computer for " + fileName(path) + ": it needs ~"
+        + formatBytes(ramNeeded) + " of RAM" + (layers > 0 ? " besides the GPU" : "") + ", "
+        + formatBytes(ram.available) + " are available (of " + formatBytes(ram.total)
+        + "). Close other programs, lower Context size, put more of it on the GPU, or use a "
+          "smaller model");
+
+  // What the GPU had and the model needs, for the errors.
+  auto onGpu = [&](int n, bool loaded) {
+    if(!gpu)
+      return std::string{};
+    return " (it needs ~" + formatBytes(gpuNeed(shape, n, loaded)) + " on " + gpu->name + ", "
+           + formatBytes(gpuMemory.free) + " were free)";
+  };
+
+  m_gpu = gpu;
+  if(!weights)
+  {
+    try
+    {
+      weights = Weights::load(path, gpu, layers);
+    }
+    catch(const std::exception& e)
+    {
+      throw std::runtime_error(e.what() + onGpu(layers, false));
+    }
+    weightsCache()[key] = weights;
+  }
+  m_weights = weights;
 
   auto params = api.llama_context_default_params();
   params.n_ctx = uint32_t(nctx);
@@ -222,31 +499,27 @@ Session::Session(const SessionConfig& config)
   params.n_threads_batch = m_threads;
   params.no_perf = true;
 
+  const auto freeBefore = gpu ? lib.memory(*gpu).free : 0;
   Library::LogCapture log;
   m_ctx = api.llama_init_from_model(m_weights->model, params);
   if(!m_ctx)
     throw std::runtime_error(
         "llama.cpp cannot create a context of " + std::to_string(nctx) + " tokens for "
-        + fileName(config.model) + " (lower Context size or GPU layers?)"
-        + errorLines(log));
+        + fileName(path) + " (lower Context size or GPU layers?)" + errorLines(log)
+        + onGpu(m_weights->offloaded, true));
+  if(gpu)
+  {
+    const auto freeAfter = lib.memory(*gpu).free;
+    m_contextGpu = freeBefore > freeAfter ? freeBefore - freeAfter : 0;
+  }
+  m_contextRam = ramNeed(shape, m_weights->offloaded, true);
   m_contextSize = int(api.llama_n_ctx(m_ctx));
   m_batchSize = int(api.llama_n_batch(m_ctx));
   m_threads = 0;
   setThreads(defaultThreads());
 
   // The one line logged per load: what runs where.
-  const auto& lib = Library::instance();
-  std::string where;
-  if(m_weights->offloaded > 0)
-  {
-    for(const auto& d : lib.devices())
-      if(d.type == GGML_BACKEND_DEVICE_TYPE_GPU || d.type == GGML_BACKEND_DEVICE_TYPE_IGPU)
-        where += (where.empty() ? "" : "+") + d.name
-                 + (d.description.empty() ? "" : " (" + d.description + ")");
-  }
-  if(where.empty())
-    where = "CPU";
-
+  const std::string where = gpu && m_weights->offloaded > 0 ? gpuName(*gpu) : "CPU";
   char line[256];
   std::snprintf(
       line, sizeof(line), "%d/%d layers on GPU | context %d | %d threads | loaded in %.2f s",
@@ -257,7 +530,100 @@ Session::Session(const SessionConfig& config)
     m_summary += " (" + m_weights->description + ", " + formatSize(m_weights->size) + ")";
   m_summary += " | llama.cpp " + std::string(Library::pinnedTag()) + " ("
                + (lib.libraryCommit().empty() ? Library::pinnedCommit() : lib.libraryCommit())
-               + ") | " + where + " | " + line + " | " + config.model;
+               + ") | " + where + " | " + line + " | " + path;
+  if(!m_note.empty())
+    m_summary += " | " + m_note;
+}
+
+int Session::gpuLayers() const noexcept
+{
+  return m_weights->offloaded;
+}
+
+int Session::offloadableLayers() const noexcept
+{
+  return m_weights->offloadable;
+}
+
+MemoryReport Session::memory() const
+{
+  MemoryReport r = memoryReportFor(m_shownGpu);
+  r.hasSession = true;
+  if(m_gpu)
+  {
+    r.modelGpu = m_weights->gpuBytes;
+    r.contextGpu = m_contextGpu;
+  }
+  const auto& w = *m_weights;
+  const int all = std::max(w.offloadable, 1);
+  r.modelRam = w.size / uint64_t(all) * uint64_t(std::max(all - w.offloaded, 0));
+  r.contextRam = m_contextRam;
+  // The cache only holds weak references: another owner is another node.
+  r.sharedModel = m_weights.use_count() > 1;
+  return r;
+}
+
+MemoryReport memoryReport(int gpu)
+{
+  if(!Library::loaded())
+  {
+    auto r = memoryReportFor(nullptr);
+    r.gpuUnknown = true;
+    return r;
+  }
+  const auto& lib = Library::instance();
+  const auto& gpus = lib.gpus();
+  if(!lib.available() || gpus.empty())
+    return memoryReportFor(nullptr);
+  return memoryReportFor(gpus[gpu >= 0 && gpu < int(gpus.size()) ? gpu : 0]);
+}
+
+float MemoryReport::gpuUsedRatio() const noexcept
+{
+  return gpuTotal > 0 ? float(double(gpuTotal - std::min(gpuFree, gpuTotal)) / double(gpuTotal))
+                      : 0.f;
+}
+
+float MemoryReport::ramUsedRatio() const noexcept
+{
+  return ramTotal > 0
+             ? float(double(ramTotal - std::min(ramAvailable, ramTotal)) / double(ramTotal))
+             : 0.f;
+}
+
+std::string MemoryReport::text() const
+{
+  using MemoryPlan::formatBytes;
+  std::string s;
+  if(!gpu.empty())
+  {
+    s = gpu + ": " + formatBytes(gpuTotal - std::min(gpuFree, gpuTotal)) + " of "
+        + formatBytes(gpuTotal) + " used";
+    if(hasSession && modelGpu + contextGpu > 0)
+      s += ", this node " + formatBytes(modelGpu + contextGpu) + " (model "
+           + formatBytes(modelGpu) + (sharedModel ? " shared with other nodes" : "")
+           + ", context " + formatBytes(contextGpu) + ")";
+    s += " | ";
+  }
+  if(ramTotal > 0)
+  {
+    s += "RAM: " + formatBytes(ramTotal - std::min(ramAvailable, ramTotal)) + " of "
+         + formatBytes(ramTotal) + " used";
+    // The model's part is its file, which the system counts as cache, not as
+    // used: this node's part can be more than what is used.
+    if(hasSession && modelRam + contextRam > 0)
+    {
+      s += ", this node ~" + formatBytes(modelRam + contextRam);
+      if(modelRam > 0 && contextRam > 0)
+        s += " (model file " + formatBytes(modelRam) + ", context " + formatBytes(contextRam)
+             + ")";
+    }
+  }
+  else
+    s += "RAM: unknown";
+  if(gpuUnknown)
+    s += " | GPU: checked once a model loads";
+  return s;
 }
 
 Session::~Session()

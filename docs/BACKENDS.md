@@ -92,9 +92,20 @@ ggml then loads every backend of **one folder**, with
 was loaded from. For each kind of backend, ggml loads the file whose
 CPU-feature score is best (`libggml-cpu-haswell.so` on a Haswell, for
 example). A GPU backend whose runtime is missing (no driver, no `libcudart`)
-does not load, and the model runs on the CPU. The folder must have a CPU
+does not load, and the model runs on the CPU (with Run on: GPU + CPU; GPU
+only reports the error). The folder must have a CPU
 backend, or the node reports "no libggml-cpu library in <folder>". ggml's own
 **`GGML_BACKEND_PATH`** names one more backend file to load.
+
+Once loaded, the node lists the GPUs llama.cpp can use and numbers them for
+its GPU input: GPUs first, then integrated GPUs, in the order the backends
+loaded. A GPU two backends both reach (CUDA and Vulkan on an NVIDIA card) is
+listed once, under the first backend that found it (ggml loads CUDA before
+Vulkan), as llama.cpp itself does. It also looks for the GPU backend files in
+the folder that are not in use, and says why: the file did not load (its
+runtime, such as NVIDIA's CUDA libraries or a Vulkan driver, is missing) or
+it found no GPU it can use. That reason is in the log and in the error of a
+GPU only node.
 
 Set **`SCORE_GGUF_VERBOSE=1`** to see all of llama.cpp's log in score's
 output; by default only its warnings and errors are shown.
@@ -104,14 +115,18 @@ output; by default only its warnings and errors are shown.
 When llama.cpp loads:
 
 ```
-GGUF: llama.cpp b12257 (<commit>) from <folder>; devices: <name> (<description>), ...
+GGUF: llama.cpp b12257 (<commit>) from <folder>; devices: CUDA0 (GPU, NVIDIA GeForce RTX 5070 Ti, 15.5 GiB, GPU 0), CPU (CPU, <processor>); not available: <backend> (<why>)
 ```
 
 When a model loads (and in the node's Status output):
 
 ```
-GGUF: <model name> (<architecture, size, quantization>, <file size>) | llama.cpp b12257 (<commit>) | <GPU, or CPU> | <n>/<m> layers on GPU | context <n> | <n> threads | loaded in <s> s | <file>
+GGUF: <model name> (<architecture, size, quantization>, <file size>) | llama.cpp b12257 (<commit>) | <GPU, or CPU> | <n>/<m> layers on GPU | context <n> | <n> threads | loaded in <s> s | <file> | <note>
 ```
+
+The note, when there is one, says why the model is not all where Run on asked
+(fewer layers on the GPU, or on the CPU, and the memory numbers that decided
+it).
 
 Errors (library not found or not loadable, model not loadable, context too
 large for the memory) are logged as `GGUF: ...` and shown in the node's Status

@@ -12,6 +12,22 @@ namespace Gguf
 {
 using Loader = ModelLoader<Session, LlmJob, SessionConfig>;
 
+namespace
+{
+Placement placementOf(LanguageModel::RunOn r) noexcept
+{
+  switch(r)
+  {
+    case LanguageModel::GpuOnly:
+      return Placement::GpuOnly;
+    case LanguageModel::CpuOnly:
+      return Placement::CpuOnly;
+    default:
+      return Placement::GpuAndCpu;
+  }
+}
+}
+
 LanguageModel::LanguageModel() noexcept = default;
 
 // A generation still running for this node stops after its current token.
@@ -24,6 +40,18 @@ void LanguageModel::cancel_generation() noexcept
 {
   if(token_stream)
     token_stream->cancelled = true;
+}
+
+// The memory outputs are read on the worker: reading them can block (a
+// file, the GPU driver).
+void LanguageModel::probe_memory()
+{
+  memory_probe_in_flight = true;
+  auto job = std::make_unique<LlmJob>();
+  job->probe = true;
+  job->session = llm;
+  job->gpu = inputs.gpu.value;
+  worker.request(std::move(job));
 }
 
 void LanguageModel::request_inference()
@@ -179,7 +207,17 @@ try
     must_infer = false;
   }
 
-  // A new file, context size or GPU layers: the session loads on the worker;
+  if(!memory_probe_in_flight && memory_refresh.count() > 0)
+  {
+    const auto now = std::chrono::steady_clock::now();
+    if(now >= next_memory_probe)
+    {
+      next_memory_probe = now + memory_refresh;
+      probe_memory();
+    }
+  }
+
+  // A new file, context size, GPU layers, Run on or GPU: the session loads on the worker;
   // the running one (if any) keeps answering until it arrives, with the
   // generation it was running stopped. One that fails is not loaded again
   // until one of them changes. No file: the session is freed.
@@ -199,8 +237,10 @@ try
     return;
   }
 
+  const auto placement = placementOf(inputs.runOn.value);
   if(requested.model != path || requested.contextSize != inputs.contextSize.value
-     || requested.gpuLayers != inputs.gpuLayers.value)
+     || requested.gpuLayers != inputs.gpuLayers.value || requested.placement != placement
+     || requested.gpu != inputs.gpu.value)
   {
     // A generation this stops runs again on the new session.
     if(inference_in_progress)
@@ -210,7 +250,9 @@ try
     outputs.status.value
         = "Loading " + utf8FromPath(pathFromUtf8(path).filename()) + "...";
     models.request(
-        worker, SessionConfig{path, inputs.contextSize.value, inputs.gpuLayers.value});
+        worker, SessionConfig{
+                    path, inputs.contextSize.value, inputs.gpuLayers.value, placement,
+                    inputs.gpu.value});
   }
 
   if(!llm)
@@ -272,13 +314,35 @@ std::function<void(LanguageModel&)> LanguageModel::worker::work(std::unique_ptr<
       node.llm = node.models.model();
       if(node.llm)
         node.outputs.status.value = node.llm->summary();
+      // The memory with the new model, at the next tick.
+      node.next_memory_probe = {};
     },
         [](LanguageModel& node, std::string_view what) {
       std::string msg = std::string("Cannot load the model: ").append(what);
       std::fprintf(stderr, "GGUF: %s\n", msg.c_str());
       node.outputs.status.value = msg;
       node.outputs.response.value = std::move(msg);
+      node.next_memory_probe = {};
     });
+
+  if(job->probe)
+  {
+    try
+    {
+      const auto r = job->session ? job->session->memory() : memoryReport(job->gpu);
+      return [text = r.text(), gpu = r.gpuUsedRatio(),
+              ram = r.ramUsedRatio()](LanguageModel& node) mutable {
+        node.memory_probe_in_flight = false;
+        node.outputs.memory.value = std::move(text);
+        node.outputs.gpuMemory.value = gpu;
+        node.outputs.ramMemory.value = ram;
+      };
+    }
+    catch(...)
+    {
+      return [](LanguageModel& node) { node.memory_probe_in_flight = false; };
+    }
+  }
 
   auto& stream = job->stream;
   if(!job->session || job->request.prompt.empty() || !stream)

@@ -326,3 +326,145 @@ TEST_CASE("Session: sessions of one model run at once", "[gguf][engine]")
   CHECK(got1 == expected1);
   CHECK(got2 == expected2);
 }
+
+TEST_CASE("Session: Run on", "[gguf][engine]")
+{
+  const auto& lib = Library::instance();
+  const auto& gpus = lib.gpus();
+  INFO(lib.describe());
+  const auto tiny = TestPaths::tinyModel();
+
+  SECTION("CPU only: nothing on the GPU")
+  {
+    Session s{SessionConfig{tiny, 512, -1, Placement::CpuOnly}};
+    CHECK(s.gpuLayers() == 0);
+    CHECK(s.note().empty());
+    CHECK_THAT(s.summary(), ContainsSubstring("| CPU |"));
+  }
+
+  SECTION("GPU + CPU: as many layers as the GPU has room for")
+  {
+    Session s{SessionConfig{tiny, 512, -1, Placement::GpuAndCpu}};
+    INFO(s.summary());
+    if(gpus.empty())
+    {
+      CHECK(s.gpuLayers() == 0);
+      CHECK_THAT(s.note(), ContainsSubstring("on the CPU: llama.cpp found no GPU"));
+    }
+    else
+    {
+      // The tiny model fits on any GPU.
+      CHECK(s.gpuLayers() == s.offloadableLayers());
+      CHECK(s.note().empty());
+      CHECK_THAT(s.summary(), ContainsSubstring(gpus[0]->name));
+    }
+  }
+
+  SECTION("GPU + CPU with GPU layers 0: on the CPU")
+  {
+    Session s{SessionConfig{tiny, 512, 0, Placement::GpuAndCpu}};
+    CHECK(s.gpuLayers() == 0);
+    CHECK(s.note().empty());
+  }
+
+  SECTION("GPU only")
+  {
+    const SessionConfig c{tiny, 512, -1, Placement::GpuOnly};
+    if(gpus.empty())
+      CHECK_THROWS_WITH(Session{c}, ContainsSubstring("GPU only, but llama.cpp found no GPU"));
+    else
+    {
+      Session s{c};
+      CHECK(s.gpuLayers() == s.offloadableLayers());
+    }
+  }
+
+  SECTION("a GPU that does not exist: the first one")
+  {
+    Session s{SessionConfig{tiny, 512, -1, Placement::GpuAndCpu, 99}};
+    if(!gpus.empty())
+    {
+      CHECK_THAT(s.note(), ContainsSubstring("there is no GPU 99"));
+      CHECK(s.gpuLayers() == s.offloadableLayers());
+    }
+  }
+}
+
+TEST_CASE("Session: memory", "[gguf][engine]")
+{
+  Session a{tinyConfig()};
+  const auto m = a.memory();
+  INFO(m.text());
+  CHECK(m.hasSession);
+  REQUIRE(m.ramTotal > 0);
+  CHECK(m.ramAvailable <= m.ramTotal);
+  // On the CPU: the whole model, and its context, in RAM.
+  CHECK(m.modelRam > 0);
+  CHECK(m.contextRam > 0);
+  CHECK(m.modelGpu + m.contextGpu == 0);
+  CHECK_FALSE(m.sharedModel);
+  CHECK_THAT(m.text(), ContainsSubstring("this node ~"));
+  CHECK(m.ramUsedRatio() > 0.f);
+  CHECK(m.ramUsedRatio() <= 1.f);
+
+  // Another node on the same model shares its weights.
+  {
+    Session b{tinyConfig()};
+    CHECK(a.memory().sharedModel);
+    CHECK(b.memory().sharedModel);
+  }
+  CHECK_FALSE(a.memory().sharedModel);
+
+  // Without a session: the computer's memory.
+  const auto none = memoryReport(0);
+  CHECK_FALSE(none.hasSession);
+  CHECK_THAT(none.text(), ContainsSubstring("RAM: "));
+  CHECK_THAT(none.text(), !ContainsSubstring("this node"));
+}
+
+TEST_CASE("MemoryReport: as text", "[gguf][engine]")
+{
+  constexpr uint64_t MiB = uint64_t(1) << 20;
+  constexpr uint64_t GiB = uint64_t(1) << 30;
+  MemoryReport r;
+  r.gpu = "CUDA0 (NVIDIA GeForce RTX 5070 Ti)";
+  r.gpuTotal = 16 * GiB;
+  r.gpuFree = 12 * GiB;
+  r.ramTotal = 64 * GiB;
+  r.ramAvailable = 48 * GiB;
+  CHECK(
+      r.text()
+      == "CUDA0 (NVIDIA GeForce RTX 5070 Ti): 4.0 GiB of 16.0 GiB used | RAM: 16.0 GiB of 64.0 GiB "
+         "used");
+  CHECK(r.gpuUsedRatio() == 0.25f);
+  CHECK(r.ramUsedRatio() == 0.25f);
+
+  r.hasSession = true;
+  r.modelGpu = 604 * MiB;
+  r.contextGpu = 757 * MiB;
+  r.modelRam = 0;
+  r.contextRam = 0;
+  r.sharedModel = true;
+  CHECK(
+      r.text()
+      == "CUDA0 (NVIDIA GeForce RTX 5070 Ti): 4.0 GiB of 16.0 GiB used, this node 1.3 GiB (model "
+         "604 MiB shared with other nodes, context 757 MiB) | RAM: 16.0 GiB of 64.0 GiB used");
+
+  // On the CPU.
+  r.gpuFree = 15 * GiB;
+  r.modelGpu = r.contextGpu = 0;
+  r.modelRam = 604 * MiB;
+  r.contextRam = 841 * MiB;
+  r.sharedModel = false;
+  CHECK(
+      r.text()
+      == "CUDA0 (NVIDIA GeForce RTX 5070 Ti): 1.0 GiB of 16.0 GiB used | RAM: 16.0 GiB of 64.0 "
+         "GiB used, this node ~1.4 GiB (model file 604 MiB, context 841 MiB)");
+
+  MemoryReport ramOnly;
+  ramOnly.ramTotal = 64 * GiB;
+  ramOnly.ramAvailable = 48 * GiB;
+  ramOnly.gpuUnknown = true;
+  CHECK(ramOnly.text() == "RAM: 16.0 GiB of 64.0 GiB used | GPU: checked once a model loads");
+  CHECK(ramOnly.gpuUsedRatio() == 0.f);
+}
