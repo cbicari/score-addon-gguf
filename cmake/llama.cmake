@@ -73,6 +73,13 @@ option(SCORE_GGUF_VULKAN "Build ggml's Vulkan backend" OFF)
 set(SCORE_GGUF_CUDA_ARCHITECTURES "" CACHE STRING
   "CUDA architectures for the CUDA backend (empty: ggml's default list)")
 
+# A Debug build of score (score's tools/developer.sh makes one) would build
+# llama.cpp without optimizations, and run models several times slower on the
+# CPU. llama.cpp then gets the flags of RelWithDebInfo instead: optimized, with
+# debug information, without assert().
+option(SCORE_GGUF_OPTIMIZE_DEBUG
+  "Build llama.cpp with optimizations in Debug builds too" ON)
+
 # Where the libraries go in the build tree: next to the score executable's
 # lib folder, where the node looks for them in a development build.
 set(SCORE_GGUF_LIBRARY_OUTPUT_DIR "${CMAKE_BINARY_DIR}/lib" CACHE PATH
@@ -102,6 +109,14 @@ block(SCOPE_FOR VARIABLES)
     list(FILTER _flags EXCLUDE REGEX "^-W[a-z][a-z0-9_+=-]*$")
     list(JOIN _flags " " ${_var})
   endforeach()
+
+  # Debug: optimized all the same (see SCORE_GGUF_OPTIMIZE_DEBUG). CUDA keeps
+  # its own: its device code is optimized in Debug too, as long as -G is
+  # not given.
+  if(SCORE_GGUF_OPTIMIZE_DEBUG)
+    set(CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_RELWITHDEBINFO}")
+    set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
+  endif()
 
   # llama.cpp's own install rules (headers, CMake package, pkg-config) are of
   # no use in score's package: keep them out of its component.

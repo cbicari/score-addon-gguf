@@ -32,6 +32,7 @@ GGML_CPU_ALL_VARIANTS=ON (x86; ARM on Linux and macOS)
 GGML_CUDA=<SCORE_GGUF_CUDA>  GGML_VULKAN=<SCORE_GGUF_VULKAN>
 LLAMA_BUILD_COMMON/TESTS/TOOLS/EXAMPLES/SERVER/APP=OFF  LLAMA_CURL=OFF  LLAMA_OPENSSL=OFF
 C11 / C++17, without score's -Ofast (ggml needs IEEE infinities and NaNs)
+Debug builds: RelWithDebInfo's flags (SCORE_GGUF_OPTIMIZE_DEBUG=ON)
 ```
 
 It produces these files, with their SOVERSION links, in `<build>/lib`. They

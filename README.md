@@ -76,6 +76,7 @@ or the ARM levels), and ggml picks the best one for the machine.
 | `SCORE_GGUF_VULKAN` | OFF | build ggml's Vulkan backend |
 | `SCORE_GGUF_CPU_ALL_VARIANTS` | ON on x86 and on ARM Linux / macOS | one CPU backend per instruction set level |
 | `SCORE_GGUF_STATIC` | ON for WebAssembly only | link llama.cpp into the add-on instead |
+| `SCORE_GGUF_OPTIMIZE_DEBUG` | ON | in a Debug build of score, build llama.cpp optimized all the same (RelWithDebInfo's flags) |
 | `SCORE_GGUF_LIBRARY_OUTPUT_DIR` | `<build>/lib` | where the libraries go in the build tree |
 | `SCORE_ADDON_GGUF_TESTS` | OFF | build the tests |
 

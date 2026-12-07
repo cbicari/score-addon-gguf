@@ -1,8 +1,23 @@
 # Example project
 
-`gguf-llm.score` has one Language Model (GGUF) node in a 10-minute interval.
-It asks Qwen3 0.6B to describe the sea at night, with Thinking off, a 2048-token
-context and all layers on the GPU (or on the CPU without one).
+`gguf-llm.score` has one Language Model (GGUF) node, in a 10-minute box of the
+scenario, "Language model". It asks Qwen3 0.6B to describe the sea at night,
+with Thinking off, a 2048-token context and all layers on the GPU (or on the
+CPU without one).
+
+The node's outputs go to an OSC device, `llm`, so you can watch them in the
+Device Explorer:
+
+| Output | Address |
+|---|---|
+| Response | `llm:/response` |
+| Partial | `llm:/partial` |
+| Status | `llm:/status` |
+| Tokens/sec | `llm:/tokens_per_second` |
+| Generating | `llm:/generating` |
+
+score also sends them over OSC to 127.0.0.1, port 9997, for other software;
+change the device's ports in the Device Explorer if 9996 or 9997 is taken.
 
 The model path is relative to the project, `models/Qwen3-0.6B-Q8_0.gguf`.
 Put the model there:
@@ -15,7 +30,8 @@ curl -L -o models/Qwen3-0.6B-Q8_0.gguf \
 
 Open the project in score and press play. The node loads the model, then
 streams the reply to its Partial output, one sentence at a time, and sends it
-whole to Response. Status says which model runs where. score's log has one
+whole to Response. Status says which model runs where. Expand `llm` in the
+Device Explorer to see them. score's log has one
 `GGUF:` line for llama.cpp and one for the model, for instance:
 
 ```
