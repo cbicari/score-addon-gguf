@@ -15,3 +15,7 @@ jobs:
   ci:
     uses: ossia/actions/.github/workflows/score-addon.yml@master
     secrets: inherit
+    with:
+      # The JIT track has score compile the add-on's sources itself, without
+      # CMake: it cannot build llama.cpp, so llama.h is never found.
+      jit: false

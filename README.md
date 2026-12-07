@@ -86,6 +86,10 @@ installed where score ships the other libraries it loads at run time:
 `lib/` on Linux, next to `score.exe` on Windows, and
 `ossia score.app/Contents/Frameworks` on macOS.
 
+Built against score's SDK instead, as an add-on package for a released
+score, the add-on installs them next to its plugin: the package then holds
+the plugin, `localaddon.json`, llama.cpp's libraries and its backends.
+
 ## At run time
 
 The node looks for `libllama` (and `libggml`, `libggml-base`) in these folders,
@@ -93,9 +97,11 @@ in order, never in the current folder:
 
 1. the folders of `SCORE_GGUF_LIBRARY_PATH` (separated by `;`, or also `:`
    outside Windows)
-2. the score executable's folder, its `lib/`, `../lib`, `../lib64`, and
+2. the folder of the add-on's own plugin, for an add-on package installed in
+   score's user library (`Documents/ossia/score/packages/score-addon-gguf`)
+3. the score executable's folder, its `lib/`, `../lib`, `../lib64`, and
    `../Frameworks` on macOS
-3. a development build's `SCORE_GGUF_LIBRARY_OUTPUT_DIR`
+4. a development build's `SCORE_GGUF_LIBRARY_OUTPUT_DIR`
 
 ggml then loads every backend in one folder: `SCORE_GGUF_BACKEND_PATH` if it
 is set, otherwise the folder `libllama` came from. That folder must have a CPU

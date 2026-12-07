@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.25 FATAL_ERROR)
 
 if(NOT TARGET score_lib_base)
+  # Built against score's SDK, outside score: a package (see cmake/llama.cmake).
+  set(SCORE_GGUF_EXTERNAL_ADDON ON)
   include(ScoreExternalAddon)
 endif()
 
@@ -59,8 +61,12 @@ target_include_directories(score_addon_gguf PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}
 target_compile_features(score_addon_gguf PUBLIC cxx_std_20)
 score_gguf_use_llama(score_addon_gguf)
 
-# The generated <object>_avnd.cpp files cannot share a translation unit.
-set_target_properties(score_addon_gguf PROPERTIES UNITY_BUILD OFF)
+# Unity builds stay on (CMAKE_UNITY_BUILD), as in ossia's add-on template: score's
+# add-on CI turns them on. With score 3.9.0's SDK, the generated plugin file
+# compiled alone uses fmt as a compiled library, which a Windows add-on cannot
+# link to; in the same translation unit as the node's binding, it does not.
+# A second node will need its own UNITY_GROUP: two generated <object>_avnd.cpp
+# files cannot share a translation unit.
 
 # Unit tests (as score-addon-onnx): Catch2, score's own copy. Off by default.
 #

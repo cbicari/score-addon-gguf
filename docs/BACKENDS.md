@@ -50,6 +50,13 @@ in `ossia score.app/Contents/Frameworks` (macOS):
 The node also accepts the names without the version (`libllama.so`,
 `libllama.dylib`) and MinGW's `libllama.dll`.
 
+An add-on package, built against score's SDK (as the CI's SDK builds do),
+installs them next to its plugin, at the root of the package, without the
+version in their names: `libllama.so`, `libggml.so`, `libggml-base.so`, the
+backends. score installs the package in its user library
+(`Documents/ossia/score/packages/score-addon-gguf/`), and the node finds them
+there.
+
 ## Building a GPU backend with score
 
 `-DSCORE_GGUF_CUDA=ON` (with `-DSCORE_GGUF_CUDA_ARCHITECTURES=72` for a
@@ -67,12 +74,14 @@ these folders that has `libllama`:
 
 1. each folder of **`SCORE_GGUF_LIBRARY_PATH`** (separated by `;`, or also
    `:` outside Windows)
-2. the folder of the score executable
-3. `<exe folder>/lib`
-4. `<exe folder>/../lib`
-5. `<exe folder>/../lib64`
-6. `<exe folder>/../Frameworks` (macOS)
-7. in a development build only, the build tree's library folder
+2. the folder of the add-on's own plugin library (an add-on package's
+   folder; for an add-on built into score, the executable's)
+3. the folder of the score executable
+4. `<exe folder>/lib`
+5. `<exe folder>/../lib`
+6. `<exe folder>/../lib64`
+7. `<exe folder>/../Frameworks` (macOS)
+8. in a development build only, the build tree's library folder
 
 The current working folder is never searched.
 

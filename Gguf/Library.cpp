@@ -4,6 +4,9 @@
 
 #if !defined(SCORE_GGUF_STATIC)
 #include <ossia/detail/dylib_loader.hpp>
+
+// Header-only with BOOST_DLL_USE_STD_FS (set by score_gguf_use_llama).
+#include <boost/dll/runtime_symbol_info.hpp>
 #endif
 #include <ossia/detail/thread.hpp>
 
@@ -208,8 +211,19 @@ bool Library::loadLibraries()
   {
   }
 
+  // The file this code is in: the add-on's plugin in score (wherever score
+  // loaded it from), the executable in the tests.
+  fs::path pluginFolder;
+  {
+    std::error_code ec;
+    const auto self = boost::dll::this_line_location(ec);
+    if(!ec && !self.empty())
+      pluginFolder = self.parent_path();
+  }
+
   const auto folders = SearchPaths::libraryFolders(
-      env("SCORE_GGUF_LIBRARY_PATH"), pathFromUtf8(exeFolder), buildFolder);
+      env("SCORE_GGUF_LIBRARY_PATH"), pluginFolder, pathFromUtf8(exeFolder),
+      buildFolder);
 
   std::string tried;
   std::string problems;

@@ -5,10 +5,12 @@
 // In order:
 //  1. SCORE_GGUF_LIBRARY_PATH: one or more folders, set by whoever installs
 //     the libraries elsewhere (e.g. an embedded image).
-//  2. Around the score executable: its folder (Windows), lib/ (development
+//  2. The folder of the add-on's own library: an add-on package, installed in
+//     score's user library (packages/<add-on>/), has the libraries next to it.
+//  3. Around the score executable: its folder (Windows), lib/ (development
 //     builds), ../lib and ../lib64 (Linux packages, Flatpak),
 //     ../Frameworks (the macOS bundle).
-//  3. A development build's own output folder.
+//  4. A development build's own output folder.
 // Never the current working folder: what loads must not depend on where
 // score was started from.
 #include <Gguf/Utf8.hpp>
@@ -50,8 +52,8 @@ inline std::vector<std::string> splitList(std::string_view list)
 }
 
 inline std::vector<std::filesystem::path> libraryFolders(
-    std::string_view overrideList, const std::filesystem::path& exeFolder,
-    std::string_view buildFolder)
+    std::string_view overrideList, const std::filesystem::path& pluginFolder,
+    const std::filesystem::path& exeFolder, std::string_view buildFolder)
 {
   namespace fs = std::filesystem;
   std::vector<fs::path> res;
@@ -67,6 +69,8 @@ inline std::vector<std::filesystem::path> libraryFolders(
 
   for(const auto& f : splitList(overrideList))
     add(pathFromUtf8(f));
+
+  add(pluginFolder);
 
   if(!exeFolder.empty())
   {

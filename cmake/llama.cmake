@@ -201,6 +201,9 @@ function(score_gguf_use_llama target)
     target_include_directories(${target} SYSTEM PRIVATE
       "${SCORE_GGUF_LLAMA_DIR}/include"
       "${SCORE_GGUF_LLAMA_DIR}/ggml/include")
+    # Boost.DLL finds the add-on's own folder (Gguf/Library.cpp), header-only
+    # with std::filesystem.
+    target_compile_definitions(${target} PRIVATE BOOST_DLL_USE_STD_FS=1)
     if(NOT SCORE_DEPLOYMENT_BUILD)
       # A development build finds the libraries where they were built.
       target_compile_definitions(${target} PRIVATE
@@ -227,6 +230,20 @@ if(SCORE_DEPLOYMENT_BUILD AND NOT SCORE_GGUF_STATIC AND NOT OSSIA_USE_SYSTEM_LIB
     LIBRARY DESTINATION "${_gguf_dest}" COMPONENT OssiaScore
     ARCHIVE EXCLUDE_FROM_ALL COMPONENT gguf_dev
     PUBLIC_HEADER EXCLUDE_FROM_ALL COMPONENT gguf_dev)
+elseif(SCORE_GGUF_EXTERNAL_ADDON AND NOT SCORE_GGUF_STATIC)
+  # An add-on package, built against score's SDK: score installs it in its
+  # user library (packages/<add-on>/) and loads the plugin from there. The
+  # libraries and backends go next to the plugin, where the node looks.
+  # One file each: without VERSION / SOVERSION there are no versioned names
+  # and symbolic links, which the package's archive may not keep.
+  set_property(TARGET llama ggml ggml-base PROPERTY VERSION)
+  set_property(TARGET llama ggml ggml-base PROPERTY SOVERSION)
+  install(
+    TARGETS ${SCORE_GGUF_GGML_TARGETS}
+    RUNTIME DESTINATION .
+    LIBRARY DESTINATION .
+    ARCHIVE EXCLUDE_FROM_ALL
+    PUBLIC_HEADER EXCLUDE_FROM_ALL)
 endif()
 
 if(COMMAND score_register_license)
