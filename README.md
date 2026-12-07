@@ -6,11 +6,12 @@ SmolLM, DeepSeek...) with [llama.cpp](https://github.com/ggml-org/llama.cpp),
 in real time, on the GPU when one is available.
 
 Its ports are those of score-addon-onnx's Language Model node, in the same
-order (minus Tokenizer: a GGUF file has its own), so a project can switch from
-one to the other. Ports only this node has come after them.
+order apart from Trigger, which comes first (and minus Tokenizer: a GGUF file
+has its own). Ports only this node has come after them.
 
 | Inputs | | Default |
 |---|---|---|
+| Trigger | starts a generation | |
 | Prompt | the user message | |
 | Model | a `.gguf` file | |
 | Temperature | 0 is greedy (deterministic) | 0.7 |
@@ -18,7 +19,6 @@ one to the other. Ports only this node has come after them.
 | Max tokens | | 512 |
 | Top K | 0 turns it off | 40 |
 | Manual mode | nothing runs until Trigger | off |
-| Trigger | starts a generation | |
 | Partial mode | Sentence, Word or Token | Sentence |
 | Thinking | Show, Hide or Off: what a reasoning model (Qwen3, DeepSeek-R1) does with its `<think>` block | Show |
 | System prompt | | |
@@ -38,8 +38,6 @@ one to the other. Ports only this node has come after them.
 | Partial | the reply as it is generated, cut according to Partial mode |
 | Status | loading, the model that runs and where, or why it cannot run |
 | Memory | the memory of the GPU and of the computer, and this node's part of it |
-| GPU memory | the part of the GPU's memory in use, 0 to 1 (a gauge) |
-| RAM | the part of the computer's memory in use, 0 to 1 (a gauge) |
 
 A change of the prompt or of a sampling parameter starts a new generation
 (outside manual mode). The previous one is stopped first. A change of Model,
@@ -87,9 +85,6 @@ file, which the system counts as cache rather than as used memory, so this
 node's part can be more than what is used. A model shared with other nodes
 says "shared with other nodes". Without a model, the Memory output shows the
 computer's memory, and the GPU's once llama.cpp is loaded (by any node).
-GPU memory and RAM are the same as gauges, from 0 to 1, as
-[score-addon-sysinfo](https://github.com/ossia/score-addon-sysinfo)'s
-`/memory/usage`.
 
 ## Building
 

@@ -322,7 +322,7 @@ TEST_CASE("Node: on worker threads, as in score", "[gguf][node]")
   CHECK(partials == node.outputs.response.value);
 }
 
-TEST_CASE("Node: Memory, GPU memory and RAM", "[gguf][node]")
+TEST_CASE("Node: Memory", "[gguf][node]")
 {
   QueuedWorker<LanguageModel, Gguf::LlmJob> w;
   LanguageModel node;
@@ -337,8 +337,6 @@ TEST_CASE("Node: Memory, GPU memory and RAM", "[gguf][node]")
   w.run(node);
   CHECK_THAT(node.outputs.memory.value, ContainsSubstring("RAM: "));
   CHECK_THAT(node.outputs.memory.value, !ContainsSubstring("this node"));
-  CHECK(node.outputs.ramMemory.value > 0.f);
-  CHECK(node.outputs.ramMemory.value <= 1.f);
 
   w.run(node); // the load
   node();
@@ -348,9 +346,6 @@ TEST_CASE("Node: Memory, GPU memory and RAM", "[gguf][node]")
   INFO(node.outputs.memory.value);
   CHECK_THAT(node.outputs.memory.value, ContainsSubstring("RAM: "));
   CHECK_THAT(node.outputs.memory.value, ContainsSubstring("this node ~"));
-  CHECK(node.outputs.ramMemory.value > 0.f);
-  CHECK(node.outputs.gpuMemory.value >= 0.f);
-  CHECK(node.outputs.gpuMemory.value <= 1.f);
 
   // Not again before the next refresh.
   for(int i = 0; i < 5; i++)

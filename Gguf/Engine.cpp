@@ -578,19 +578,6 @@ MemoryReport memoryReport(int gpu)
   return memoryReportFor(gpus[gpu >= 0 && gpu < int(gpus.size()) ? gpu : 0]);
 }
 
-float MemoryReport::gpuUsedRatio() const noexcept
-{
-  return gpuTotal > 0 ? float(double(gpuTotal - std::min(gpuFree, gpuTotal)) / double(gpuTotal))
-                      : 0.f;
-}
-
-float MemoryReport::ramUsedRatio() const noexcept
-{
-  return ramTotal > 0
-             ? float(double(ramTotal - std::min(ramAvailable, ramTotal)) / double(ramTotal))
-             : 0.f;
-}
-
 std::string MemoryReport::text() const
 {
   using MemoryPlan::formatBytes;

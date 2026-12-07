@@ -22,6 +22,7 @@ Score.createAddress("llm:/partial", "string");
 Score.createAddress("llm:/status", "string");
 Score.createAddress("llm:/tokens_per_second", "float");
 Score.createAddress("llm:/generating", "bool");
+Score.createAddress("llm:/memory", "string");
 
 // Saved first: the model path below is relative to the project's folder.
 Score.saveAs(OUT_DIR + "/gguf-llm.score");
@@ -48,6 +49,7 @@ Score.setAddress(Score.outlet(node, "Partial"), "llm:/partial");
 Score.setAddress(Score.outlet(node, "Status"), "llm:/status");
 Score.setAddress(Score.outlet(node, "Tokens/sec"), "llm:/tokens_per_second");
 Score.setAddress(Score.outlet(node, "Generating"), "llm:/generating");
+Score.setAddress(Score.outlet(node, "Memory"), "llm:/memory");
 
 // Saved again once the event loop has run: createAddress adds the address to
 // the device, and the device's tree in the document, the one saved, only gets

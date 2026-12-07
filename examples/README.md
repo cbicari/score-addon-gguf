@@ -2,8 +2,8 @@
 
 `gguf-llm.score` has one Language Model (GGUF) node, in a 10-minute box of the
 scenario, "Language model". It asks Qwen3 0.6B to describe the sea at night,
-with Thinking off, a 2048-token context and all layers on the GPU (or on the
-CPU without one).
+with Thinking off, a 2048-token context, and Run on: GPU + CPU (all of it on
+the GPU when it has room, on the CPU without a GPU).
 
 The node's outputs go to an OSC device, `llm`, so you can watch them in the
 Device Explorer:
@@ -15,6 +15,7 @@ Device Explorer:
 | Status | `llm:/status` |
 | Tokens/sec | `llm:/tokens_per_second` |
 | Generating | `llm:/generating` |
+| Memory | `llm:/memory` |
 
 score also sends them over OSC to 127.0.0.1, port 9997, for other software;
 change the device's ports in the Device Explorer if 9996 or 9997 is taken.
@@ -30,7 +31,8 @@ curl -L -o models/Qwen3-0.6B-Q8_0.gguf \
 
 Open the project in score and press play. The node loads the model, then
 streams the reply to its Partial output, one sentence at a time, and sends it
-whole to Response. Status says which model runs where. Expand `llm` in the
+whole to Response. Status says which model runs where, and Memory how much
+of the GPU's and the computer's memory is used, and by this node. Expand `llm` in the
 Device Explorer to see them. score's log has one
 `GGUF:` line for llama.cpp and one for the model, for instance:
 

@@ -71,9 +71,6 @@ struct MemoryReport
   // llama.cpp is not loaded yet: the GPUs are not known.
   bool gpuUnknown{};
 
-  // Of all the memory, the part in use (by every program), from 0 to 1.
-  float gpuUsedRatio() const noexcept;
-  float ramUsedRatio() const noexcept;
   // "CUDA0 (...): 3.1 GiB of 15.5 GiB used, this node 1.3 GiB (model
   // 604 MiB, context 757 MiB) | RAM: 21.3 GiB of 62.5 GiB used"
   std::string text() const;

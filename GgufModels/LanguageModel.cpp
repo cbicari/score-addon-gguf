@@ -330,12 +330,9 @@ std::function<void(LanguageModel&)> LanguageModel::worker::work(std::unique_ptr<
     try
     {
       const auto r = job->session ? job->session->memory() : memoryReport(job->gpu);
-      return [text = r.text(), gpu = r.gpuUsedRatio(),
-              ram = r.ramUsedRatio()](LanguageModel& node) mutable {
+      return [text = r.text()](LanguageModel& node) mutable {
         node.memory_probe_in_flight = false;
         node.outputs.memory.value = std::move(text);
-        node.outputs.gpuMemory.value = gpu;
-        node.outputs.ramMemory.value = ram;
       };
     }
     catch(...)

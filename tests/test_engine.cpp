@@ -404,8 +404,6 @@ TEST_CASE("Session: memory", "[gguf][engine]")
   CHECK(m.modelGpu + m.contextGpu == 0);
   CHECK_FALSE(m.sharedModel);
   CHECK_THAT(m.text(), ContainsSubstring("this node ~"));
-  CHECK(m.ramUsedRatio() > 0.f);
-  CHECK(m.ramUsedRatio() <= 1.f);
 
   // Another node on the same model shares its weights.
   {
@@ -436,8 +434,6 @@ TEST_CASE("MemoryReport: as text", "[gguf][engine]")
       r.text()
       == "CUDA0 (NVIDIA GeForce RTX 5070 Ti): 4.0 GiB of 16.0 GiB used | RAM: 16.0 GiB of 64.0 GiB "
          "used");
-  CHECK(r.gpuUsedRatio() == 0.25f);
-  CHECK(r.ramUsedRatio() == 0.25f);
 
   r.hasSession = true;
   r.modelGpu = 604 * MiB;
@@ -466,5 +462,4 @@ TEST_CASE("MemoryReport: as text", "[gguf][engine]")
   ramOnly.ramAvailable = 48 * GiB;
   ramOnly.gpuUnknown = true;
   CHECK(ramOnly.text() == "RAM: 16.0 GiB of 64.0 GiB used | GPU: checked once a model loads");
-  CHECK(ramOnly.gpuUsedRatio() == 0.f);
 }

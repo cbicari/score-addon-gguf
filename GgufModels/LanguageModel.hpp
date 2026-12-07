@@ -87,6 +87,10 @@ public:
 
   struct
   {
+    // Starts a generation (in Manual mode, the only way to). First, so it is
+    // at the top of the node.
+    halp::val_port<"Trigger", std::optional<halp::impulse>> trigger;
+
     struct : halp::lineedit<"Prompt", "">
     {
       void update(LanguageModel& g) { g.must_infer = true; }
@@ -117,7 +121,6 @@ public:
 
     // In manual mode nothing runs until Trigger is banged.
     halp::toggle<"Manual mode"> manual;
-    halp::val_port<"Trigger", std::optional<halp::impulse>> trigger;
 
     // Granularity of the Partial output during generation.
     struct : halp::enum_t<PartialMode, "Partial mode">
@@ -196,10 +199,6 @@ public:
     // The memory of the GPU the node runs on (or would) and of the computer,
     // and how much of it this node takes. Refreshed every 2 seconds.
     halp::val_port<"Memory", std::string> memory;
-    // The part of the GPU's memory and of the RAM in use, by every program,
-    // from 0 to 1 (as score-addon-sysinfo's /memory/usage).
-    halp::hbargraph_f32<"GPU memory", halp::range{0., 1., 0.}> gpuMemory;
-    halp::hbargraph_f32<"RAM", halp::range{0., 1., 0.}> ramMemory;
   } outputs;
 
   LanguageModel() noexcept;

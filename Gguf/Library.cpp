@@ -1,5 +1,6 @@
 #include "Library.hpp"
 
+#include <Gguf/MemoryPlan.hpp>
 #include <Gguf/SearchPaths.hpp>
 
 #if !defined(SCORE_GGUF_STATIC)
@@ -62,13 +63,6 @@ void logCallback(ggml_log_level level, const char* text, void*)
 
   if(level >= GGML_LOG_LEVEL_WARN || Library::verbose())
     std::fputs(text, stderr);
-}
-
-std::string formatBytes(std::size_t bytes)
-{
-  char buf[32];
-  std::snprintf(buf, sizeof(buf), "%.1f GiB", double(bytes) / (1024. * 1024. * 1024.));
-  return buf;
 }
 
 const char* deviceTypeName(enum ggml_backend_dev_type t)
@@ -465,7 +459,7 @@ std::string Library::gpuList() const
       s += ", ";
     s += "GPU " + std::to_string(i) + ": " + d.name;
     if(!d.description.empty() && d.description != d.name)
-      s += " (" + d.description + ", " + formatBytes(d.memoryTotal) + ")";
+      s += " (" + d.description + ", " + MemoryPlan::formatBytes(d.memoryTotal) + ")";
   }
   return s;
 }
@@ -501,7 +495,7 @@ std::string Library::describe() const
     if(!d.description.empty() && d.description != d.name)
       s += ", " + d.description;
     if(d.type != GGML_BACKEND_DEVICE_TYPE_CPU && d.memoryTotal > 0)
-      s += ", " + formatBytes(d.memoryTotal);
+      s += ", " + MemoryPlan::formatBytes(d.memoryTotal);
     const auto gpu = std::find(m_gpus.begin(), m_gpus.end(), &d);
     if(gpu != m_gpus.end())
       s += ", GPU " + std::to_string(gpu - m_gpus.begin());
