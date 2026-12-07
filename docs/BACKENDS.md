@@ -30,6 +30,7 @@ when the libraries it loads report another commit.
 BUILD_SHARED_LIBS=ON  GGML_BACKEND_DL=ON  GGML_NATIVE=OFF  GGML_OPENMP=OFF
 GGML_CPU_ALL_VARIANTS=ON (x86; ARM on Linux and macOS)
 GGML_CUDA=<SCORE_GGUF_CUDA>  GGML_VULKAN=<SCORE_GGUF_VULKAN>
+GGML_METAL and GGML_BLAS: llama.cpp's defaults (on for macOS, shaders embedded)
 LLAMA_BUILD_COMMON/TESTS/TOOLS/EXAMPLES/SERVER/APP=OFF  LLAMA_CURL=OFF  LLAMA_OPENSSL=OFF
 C11 / C++17, without score's -Ofast (ggml needs IEEE infinities and NaNs)
 Debug builds: RelWithDebInfo's flags (SCORE_GGUF_OPTIMIZE_DEBUG=ON)
@@ -47,6 +48,8 @@ in `ossia score.app/Contents/Frameworks` (macOS):
 | CPU backends | `libggml-cpu-<level>.so` | `ggml-cpu-<level>.dll` | `libggml-cpu-<level>.so` |
 | CUDA backend | `libggml-cuda.so` | `ggml-cuda.dll` | |
 | Vulkan backend | `libggml-vulkan.so` | `ggml-vulkan.dll` | `libggml-vulkan.so` |
+| Metal backend | | | `libggml-metal.so` |
+| BLAS backend (Accelerate) | | | `libggml-blas.so` |
 
 The node also accepts the names without the version (`libllama.so`,
 `libllama.dylib`) and MinGW's `libllama.dll`.
