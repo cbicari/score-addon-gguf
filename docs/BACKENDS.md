@@ -27,8 +27,10 @@ when the libraries it loads report another commit.
 `cmake/llama.cmake` adds llama.cpp to score's build with:
 
 ```
-BUILD_SHARED_LIBS=ON  GGML_BACKEND_DL=ON  GGML_NATIVE=OFF  GGML_OPENMP=OFF
-GGML_CPU_ALL_VARIANTS=ON (x86; ARM on Linux and macOS)
+BUILD_SHARED_LIBS=ON  GGML_BACKEND_DL=ON  GGML_NATIVE=OFF  GGML_OPENMP=OFF  GGML_CCACHE=OFF
+GGML_CPU_ALL_VARIANTS=ON (x86 but Intel Macs; ARM on Linux and macOS)
+Intel Macs: one CPU backend at the Haswell level (SSE4.2 AVX F16C FMA AVX2 BMI2)
+clang-cl: -mavxvnni for the Alder Lake variant
 GGML_CUDA=<SCORE_GGUF_CUDA>  GGML_VULKAN=<SCORE_GGUF_VULKAN>
 GGML_METAL and GGML_BLAS: llama.cpp's defaults (on for macOS, shaders embedded)
 LLAMA_BUILD_COMMON/TESTS/TOOLS/EXAMPLES/SERVER/APP=OFF  LLAMA_CURL=OFF  LLAMA_OPENSSL=OFF
@@ -50,6 +52,18 @@ in `ossia score.app/Contents/Frameworks` (macOS):
 | Vulkan backend | `libggml-vulkan.so` | `ggml-vulkan.dll` | `libggml-vulkan.so` |
 | Metal backend | | | `libggml-metal.so` |
 | BLAS backend (Accelerate) | | | `libggml-blas.so` |
+
+Why not llama.cpp's defaults everywhere:
+
+- `GGML_CCACHE=OFF`: with ccache installed, ggml makes it the launcher of
+  every compilation of the whole build, score's own included, and ccache
+  cannot run the resource compiler of score's `score.rc` on Windows.
+- Intel Macs: Apple clang stalled for over an hour on the AVX-512 variants in
+  score's CI. Every Intel Mac that runs macOS 12 has AVX2, except the 2013
+  Mac Pro: there, ggml's feature check turns the CPU backend down, and the
+  node reports that it has no CPU backend this processor can run.
+- clang-cl: ggml passes MSVC's `/arch` flags to the Alder Lake variant, which
+  clang needs to complete with `-mavxvnni`.
 
 The node also accepts the names without the version (`libllama.so`,
 `libllama.dylib`) and MinGW's `libllama.dll`.
@@ -97,7 +111,8 @@ CPU-feature score is best (`libggml-cpu-haswell.so` on a Haswell, for
 example). A GPU backend whose runtime is missing (no driver, no `libcudart`)
 does not load, and the model runs on the CPU (with Run on: GPU + CPU; GPU
 only reports the error). The folder must have a CPU
-backend, or the node reports "no libggml-cpu library in <folder>". ggml's own
+backend, or the node reports "no libggml-cpu library in <folder> that this
+processor can run". ggml's own
 **`GGML_BACKEND_PATH`** names one more backend file to load.
 
 Once loaded, the node lists the GPUs llama.cpp can use and numbers them for

@@ -63,6 +63,17 @@ if(NOT SCORE_GGUF_STATIC)
     set(_gguf_variants_default ON)
   endif()
 endif()
+# Intel Macs (built on an Intel Mac or cross-compiled for one, as ggml
+# decides): one CPU backend at the Haswell level (AVX2, FMA), which every Intel
+# Mac macOS 12 runs on has, but the 2013 Mac Pro. Apple clang stalled for over
+# an hour on the AVX-512 variants' x86/repack.cpp in score's CI (Xcode 27.1),
+# and no Intel Mac has the AMX or AVX-VNNI ones.
+set(_gguf_apple_x86 OFF)
+if(APPLE AND (CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64"
+   OR (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")))
+  set(_gguf_apple_x86 ON)
+  set(_gguf_variants_default OFF)
+endif()
 option(SCORE_GGUF_CPU_ALL_VARIANTS
   "Build every CPU backend variant of ggml (requires run-time loading)" ${_gguf_variants_default})
 
@@ -139,8 +150,21 @@ block(SCOPE_FOR VARIABLES)
   set(LLAMA_FATAL_WARNINGS OFF)
   set(LLAMA_USE_SYSTEM_GGML OFF)
 
+  # ggml would wrap every compilation of the whole build in ccache (a global
+  # RULE_LAUNCH_COMPILE), score's included: on Windows, ccache cannot run
+  # score.rc's resource compiler ("Missing output file"). score's CI sets its
+  # own launcher.
+  set(GGML_CCACHE OFF)
+
   # Never tuned for the build machine: the binaries are distributed.
   set(GGML_NATIVE OFF)
+  # The one CPU backend of an Intel Mac (see SCORE_GGUF_CPU_ALL_VARIANTS):
+  # Haswell's instructions, whatever the machine it is built on.
+  if(_gguf_apple_x86 AND NOT SCORE_GGUF_CPU_ALL_VARIANTS)
+    foreach(_feat SSE42 AVX F16C FMA AVX2 BMI2)
+      set(GGML_${_feat} ON)
+    endforeach()
+  endif()
   # ggml's own thread pool everywhere: no libgomp / libomp to ship, and the
   # same behaviour on every platform.
   set(GGML_OPENMP OFF)
@@ -171,6 +195,13 @@ block(SCOPE_FOR VARIABLES)
   endif()
 
   add_subdirectory("${SCORE_GGUF_LLAMA_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/llama.cpp" EXCLUDE_FROM_ALL)
+
+  # clang-cl: ggml gives the Alder Lake variant (AVX-VNNI) MSVC's flags only,
+  # and clang needs the feature enabled to compile its intrinsics
+  # (_mm256_dpbusd_avx_epi32), as ggml does itself for AVX-512 VNNI.
+  if(MSVC AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND TARGET ggml-cpu-alderlake)
+    target_compile_options(ggml-cpu-alderlake PRIVATE -mavxvnni)
+  endif()
 
   # ggml asks git for the commit it reports (ggml_commit(), in the node's
   # log); a source tree without git (an archive, a Flatpak build) gets

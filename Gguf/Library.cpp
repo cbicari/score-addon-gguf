@@ -322,7 +322,8 @@ bool Library::loadBackends()
   auto* cpu = m_api.ggml_backend_reg_by_name("CPU");
   if(!cpu)
   {
-    m_error = "llama.cpp has no CPU backend: no libggml-cpu library in " + m_backendFolder;
+    m_error = "llama.cpp has no CPU backend: no libggml-cpu library in " + m_backendFolder
+              + " that this processor can run";
     return false;
   }
   auto proc = [&](const char* name) { return m_api.ggml_backend_reg_get_proc_address(cpu, name); };
