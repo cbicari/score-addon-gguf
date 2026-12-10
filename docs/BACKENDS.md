@@ -31,6 +31,7 @@ BUILD_SHARED_LIBS=ON  GGML_BACKEND_DL=ON  GGML_NATIVE=OFF  GGML_OPENMP=OFF  GGML
 GGML_CPU_ALL_VARIANTS=ON (x86 but Intel Macs; ARM on Linux and macOS)
 Intel Macs: one CPU backend at the Haswell level (SSE4.2 AVX F16C FMA AVX2 BMI2)
 clang-cl: -mavxvnni for the Alder Lake variant
+clang 22.0 to 22.1.7: the Sapphire Rapids variant without AMX (-mno-amx-tile -mno-amx-int8)
 GGML_CUDA=<SCORE_GGUF_CUDA>  GGML_VULKAN=<SCORE_GGUF_VULKAN>
 GGML_METAL and GGML_BLAS: llama.cpp's defaults (on for macOS, shaders embedded)
 LLAMA_BUILD_COMMON/TESTS/TOOLS/EXAMPLES/SERVER/APP=OFF  LLAMA_CURL=OFF  LLAMA_OPENSSL=OFF
@@ -64,6 +65,11 @@ Why not llama.cpp's defaults everywhere:
   node reports that it has no CPU backend this processor can run.
 - clang-cl: ggml passes MSVC's `/arch` flags to the Alder Lake variant, which
   clang needs to complete with `-mavxvnni`.
+- clang 22.1.2 (Ubuntu 26.04) never finished compiling the Sapphire Rapids
+  variant's AMX code (`ggml-cpu/amx/mmq.cpp`) in score's CI, twice in over
+  4 hours; clang 19, 20 and 22.1.8 take seconds. With clang 22 before 22.1.8,
+  that variant is built without AMX. It still loads only on CPUs with AMX, and
+  runs its AVX-512 code there.
 
 The node also accepts the names without the version (`libllama.so`,
 `libllama.dylib`) and MinGW's `libllama.dll`.

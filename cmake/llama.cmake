@@ -203,6 +203,19 @@ block(SCOPE_FOR VARIABLES)
     target_compile_options(ggml-cpu-alderlake PRIVATE -mavxvnni)
   endif()
 
+  # clang 22.1.2 (Ubuntu 26.04's, in score's CI) never finishes compiling the
+  # Sapphire Rapids variant's AMX code (ggml-cpu/amx/mmq.cpp): twice over 4 h,
+  # on two runners, where clang 19, 20 and 22.1.8 take seconds. With these
+  # compilers that variant is built without AMX: ggml leaves its AMX kernels
+  # out (they are behind __AMX_INT8__), the variant still loads only on CPUs
+  # with AMX, and runs its AVX-512 code there.
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT MSVC
+     AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 22
+     AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 22.1.8
+     AND TARGET ggml-cpu-sapphirerapids)
+    target_compile_options(ggml-cpu-sapphirerapids PRIVATE -mno-amx-tile -mno-amx-int8)
+  endif()
+
   # ggml asks git for the commit it reports (ggml_commit(), in the node's
   # log); a source tree without git (an archive, a Flatpak build) gets
   # "unknown". Its version header is then written again with the pinned one.
